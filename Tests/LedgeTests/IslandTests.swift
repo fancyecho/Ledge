@@ -1,0 +1,269 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+@testable import Ledge
+
+struct LevelStepTests {
+    @Test func coarseStepsAreSixteenths() {
+        #expect(LevelStep.next(from: 0.5, up: true, fine: false) == 0.5625)
+        #expect(LevelStep.next(from: 0.5, up: false, fine: false) == 0.4375)
+    }
+
+    @Test func fineStepsAreSixtyFourths() {
+        #expect(LevelStep.next(from: 0.5, up: true, fine: true) == 0.515625)
+    }
+
+    @Test func snapsToTheGridAndStaysInRange() {
+        #expect(LevelStep.next(from: 0.53, up: true, fine: false) == 0.5625)
+        #expect(LevelStep.next(from: 1, up: true, fine: false) == 1)
+        #expect(LevelStep.next(from: 0, up: false, fine: false) == 0)
+    }
+}
+
+struct PowerEventTests {
+    private func battery(_ level: Int, pluggedIn: Bool = false, charged: Bool = false) -> BatteryState {
+        BatteryState(level: level, isPluggedIn: pluggedIn, isCharging: pluggedIn && !charged, isCharged: charged, minutesToFull: nil, minutesToEmpty: nil)
+    }
+
+    @Test func plugAndUnplug() {
+        #expect(PowerEvent.between(battery(50), battery(50, pluggedIn: true)) == .pluggedIn)
+        #expect(PowerEvent.between(battery(50, pluggedIn: true), battery(50)) == .unplugged)
+    }
+
+    @Test func lowBatteryOnlyWhenCrossingAThreshold() {
+        #expect(PowerEvent.between(battery(21), battery(20)) == .low)
+        #expect(PowerEvent.between(battery(20), battery(19)) == nil)
+        #expect(PowerEvent.between(battery(11), battery(10)) == .low)
+        #expect(PowerEvent.between(battery(25, pluggedIn: true), battery(20, pluggedIn: true)) == nil)
+    }
+
+    @Test func fullyCharged() {
+        #expect(PowerEvent.between(battery(99, pluggedIn: true), battery(100, pluggedIn: true, charged: true)) == .charged)
+        #expect(PowerEvent.between(battery(100, pluggedIn: true, charged: true), battery(100, pluggedIn: true, charged: true)) == nil)
+    }
+}
+
+struct NowPlayingReportTests {
+    @Test func decodesATrack() throws {
+        let line = #"{"album":"Album","artist":"Artist","bundle":"com.apple.Music","duration":180,"elapsed":12.5,"pid":42,"playing":true,"rate":1,"timestamp":1793339697,"title":"Song"}"#
+        let report = try #require(NowPlayingReport(line: line))
+        #expect(report.track == MediaTrack(title: "Song", artist: "Artist", album: "Album", duration: 180))
+        #expect(report.isPlaying)
+        #expect(report.elapsed == 12.5)
+        #expect(report.bundleID == "com.apple.Music")
+        #expect(report.timestamp == Date(timeIntervalSince1970: 1793339697))
+        guard case .unchanged = report.artwork else {
+            Issue.record("a report without an artwork field keeps the old artwork")
+            return
+        }
+    }
+
+    @Test func emptyReportMeansNothingIsPlaying() throws {
+        let report = try #require(NowPlayingReport(line: #"{"empty":true,"playing":false}"#))
+        #expect(report.track == nil)
+        #expect(!report.isPlaying)
+    }
+
+    @Test func emptyArtworkRemovesIt() throws {
+        let report = try #require(NowPlayingReport(line: #"{"artwork":"","artist":"A","playing":true,"title":"T"}"#))
+        guard case .removed = report.artwork else {
+            Issue.record("expected the artwork to be removed")
+            return
+        }
+    }
+
+    @Test func artworkCarriesItsAccent() throws {
+        let png = try #require(Self.solidPNG(red: 0.9, green: 0.1, blue: 0.1))
+        let line = #"{"artwork":"\#(png.base64EncodedString())","artist":"A","playing":true,"title":"T"}"#
+        let report = try #require(NowPlayingReport(line: line))
+        guard case .replaced(let data, let accent?) = report.artwork else {
+            Issue.record("expected new artwork with an accent color")
+            return
+        }
+        #expect(data == png)
+        #expect(accent.red > 0.8 && accent.green < 0.4 && accent.blue < 0.4)
+        #expect(accent.hsb.brightness >= 0.86)
+    }
+
+    @Test func rejectsGarbage() {
+        #expect(NowPlayingReport(line: "not json") == nil)
+    }
+
+    private static func solidPNG(red: Double, green: Double, blue: Double) -> Data? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.setFillColor(CGColor(srgbRed: red, green: green, blue: blue, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        guard let image = context.makeImage() else { return nil }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        return CGImageDestinationFinalize(destination) ? data as Data : nil
+    }
+}
+
+struct IslandModelTests {
+    @Test func bluetoothBatteryReportsTheLowerEarbud() {
+        #expect(BluetoothBattery(left: 80, right: 65).main == 65)
+        #expect(BluetoothBattery(single: 40).main == 40)
+        #expect(BluetoothBattery(caseLevel: 90).main == nil)
+        #expect(!BluetoothBattery(caseLevel: 90).isEmpty)
+    }
+
+    @Test func colorsSurviveTheRoundTrip() {
+        let color = RGB(hue: 0.6, saturation: 0.5, brightness: 0.8)
+        let hsb = color.hsb
+        #expect(abs(hsb.hue - 0.6) < 0.001)
+        #expect(abs(hsb.saturation - 0.5) < 0.001)
+        #expect(abs(hsb.brightness - 0.8) < 0.001)
+    }
+
+    @Test func statesGrowOutOfTheNotch() {
+        let model = IslandModel(geometry: NotchGeometry(screen: nil))
+        let notch = model.geometry.notchSize
+        let idle = model.layout(for: .idle, hovering: false)
+        let live = model.layout(for: .live(LiveActivity(leading: .artwork, trailing: .equalizer)), hovering: false)
+        let track = model.layout(for: .banner(.track), hovering: false)
+        model.hasTrack = true
+        let expanded = model.layout(for: .expanded, hovering: false)
+        #expect(idle.width == notch.width && idle.height == notch.height)
+        #expect(idle.isHidden)
+        #expect(idle.rimOpacity == 0)
+        #expect(live.height == notch.height && live.width > notch.width)
+        #expect(track.height > live.height)
+        #expect(expanded.height > track.height)
+        #expect(expanded.rimOpacity == 1.0)
+        #expect(model.windowSize.width > expanded.width && model.windowSize.height > expanded.height)
+    }
+
+    @Test func liveLyricsExtendsLiveHeightCleanly() {
+        let model = IslandModel(geometry: NotchGeometry(screen: nil))
+        let live = LiveActivity(leading: .artwork, trailing: .equalizer)
+        let plain = model.layout(for: .live(live), hovering: false)
+        model.showsLiveLyrics = true
+        let withLyrics = model.layout(for: .live(live), hovering: false)
+        #expect(withLyrics.height == plain.height + IslandModel.lyricDrop)
+        #expect(withLyrics.width > plain.width)
+    }
+
+    @Test func gestureExpandInterpolatesSmoothlyBetweenRestAndExpanded() {
+        let model = IslandModel(geometry: NotchGeometry(screen: nil))
+        model.hasTrack = true
+        let rest = model.layout(for: .idle, hovering: false)
+        let open = model.layout(for: .expanded, hovering: false)
+        model.gestureExpand = 0.5
+        let mid = model.layout
+        #expect(mid.height > rest.height && mid.height < open.height)
+        #expect(mid.width > rest.width && mid.width < open.width)
+        #expect(model.effectiveExpandProgress == 0.5)
+    }
+
+    @Test func edgeStretchExpandsBannerAndFitsWindow() {
+        let model = IslandModel(geometry: NotchGeometry(screen: nil))
+        let base = model.layout(for: .banner(.level(LevelHUD(kind: .volume, value: 1))), hovering: false)
+        model.edgeStretch = 6
+        let stretched = model.layout(for: .banner(.level(LevelHUD(kind: .volume, value: 1))), hovering: false)
+        #expect(stretched.width > base.width)
+        #expect(model.windowSize.width > stretched.width)
+    }
+}
+
+struct PointerVelocityTests {
+    @Test func distinguishesFastSweepFromSlowHover() {
+        var tracker = PointerVelocity()
+        _ = tracker.sample(point: CGPoint(x: 0, y: 0), at: 1.0)
+        let fast = tracker.sample(point: CGPoint(x: 120, y: 0), at: 1.1)
+        #expect(fast > PointerVelocity.fastThreshold)
+
+        tracker.reset()
+        _ = tracker.sample(point: CGPoint(x: 0, y: 0), at: 2.0)
+        let slow = tracker.sample(point: CGPoint(x: 10, y: 0), at: 2.1)
+        #expect(slow < PointerVelocity.slowThreshold)
+    }
+}
+
+struct LyricsParserTests {
+    @Test func parsesStandardAndMultiTimestampLRC() {
+        let lrc = """
+        [ti:Demo]
+        [00:10.50] First line
+        [00:15.25][00:30.00] Chorus line
+        [00:20.00]
+        """
+        let lines = LyricsService.parseLRC(lrc)
+        #expect(lines.count == 4)
+        #expect(lines[0] == LyricLine(time: 10.5, text: "First line"))
+        #expect(lines[1] == LyricLine(time: 15.25, text: "Chorus line"))
+        #expect(lines[2] == LyricLine(time: 20.0, text: ""))
+        #expect(lines[3] == LyricLine(time: 30.0, text: "Chorus line"))
+
+        #expect(LyricsService.line(in: lines, at: 5.0) == nil)
+        #expect(LyricsService.line(in: lines, at: 12.0)?.text == "First line")
+        #expect(LyricsService.line(in: lines, at: 16.0)?.text == "Chorus line")
+        // Instrumental/empty line hides cleanly.
+        #expect(LyricsService.line(in: lines, at: 22.0) == nil)
+        #expect(LyricsService.line(in: lines, at: 31.0)?.text == "Chorus line")
+    }
+}
+
+@MainActor
+struct AirDropAndTrayTests {
+    private func board(_ fill: (NSPasteboard) -> Void) -> NSPasteboard {
+        let board = NSPasteboard(name: .init("ledge.test.\(UUID().uuidString)"))
+        board.clearContents()
+        fill(board)
+        return board
+    }
+
+    @Test func filesComeFirst() {
+        let urls = [URL(fileURLWithPath: "/tmp/a.png"), URL(fileURLWithPath: "/tmp/b.pdf")]
+        let parcel = ShareParcel.read(board { $0.writeObjects(urls as [NSURL]) })
+        #expect(parcel?.kind == .files)
+        #expect(parcel?.count == 2)
+        #expect(parcel?.label == tr("2 个文件", "2 files"))
+    }
+
+    @Test func aLinkIsNamedForItsSite() {
+        let parcel = ShareParcel.read(board { $0.writeObjects([URL(string: "https://www.apple.com/airdrop")! as NSURL]) })
+        #expect(parcel?.kind == .link)
+        #expect(parcel?.label == "apple.com")
+    }
+
+    @Test func copiedAddressesCountButWordsDont() {
+        let address = board { $0.setString("  https://github.com/fancyecho \n", forType: .string) }
+        #expect(ShareParcel.read(address) == nil)
+        #expect(ShareParcel.read(address, readingAddresses: true)?.kind == .link)
+        let words = board { $0.setString("see you at nine", forType: .string) }
+        #expect(ShareParcel.read(words, readingAddresses: true) == nil)
+    }
+
+    @Test func dualDropZoneDistinguishesTrayAndAirDropAndFitsWindow() {
+        let model = IslandModel(geometry: NotchGeometry(screen: nil))
+        let resting = model.layout(for: .drop, hovering: false)
+        model.drop = DropSession(icons: [], label: "a.png", count: 1, target: .tray)
+        let trayTarget = model.layout(for: .drop, hovering: false)
+        #expect(model.state == .drop)
+        #expect(model.drop?.isTargeted == true)
+        #expect(trayTarget.width > resting.width)
+        #expect(model.windowSize.width > trayTarget.width)
+    }
+
+    @Test func trayStoreStashesDeduplicatesAndCapsItems() {
+        let store = TrayStore()
+        let link = ShareParcel(kind: .link, items: [URL(string: "https://apple.com")!])
+        store.stash(link)
+        #expect(store.items.count == 1)
+        #expect(store.items[0].title == "apple.com")
+
+        for i in 0..<10 {
+            let url = URL(fileURLWithPath: "/tmp/ledge-file-\(i).txt")
+            store.stash(ShareParcel(kind: .files, items: [url], fileURLs: [url]))
+        }
+        #expect(store.items.count == TrayStore.maxItems)
+        store.clearAll()
+        #expect(store.isEmpty)
+    }
+}

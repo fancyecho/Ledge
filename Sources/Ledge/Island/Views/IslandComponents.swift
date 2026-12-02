@@ -1,0 +1,562 @@
+import AppKit
+import SwiftUI
+
+/// The current track's artwork; the playing app's icon when there is none.
+struct ArtworkView: View {
+    let size: CGFloat
+    let cornerRadius: CGFloat
+    @Environment(NowPlayingService.self) private var media
+    @Environment(IslandModel.self) private var model
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        ZStack {
+            if let artwork = media.artwork {
+                Image(nsImage: artwork)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fill)
+                    .transition(.opacity)
+            } else if let icon = media.sourceIcon {
+                Image(nsImage: icon)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .padding(size * 0.06)
+            } else {
+                shape.fill(Color.white.opacity(0.09))
+                Image(systemName: "music.note")
+                    .font(.system(size: size * 0.40, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.45))
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5) }
+        .scaleEffect(media.isPlaying || media.track == nil ? 1 : 0.93)
+        .brightness(media.isPlaying || media.track == nil ? 0 : -0.10)
+        .animation(.interpolatingSpring(mass: 0.8, stiffness: 360, damping: 26), value: media.isPlaying)
+        .animation(.smooth(duration: 0.28), value: media.artwork)
+        .offset(x: model.mediaNudge * size * 0.24)
+        .rotation3DEffect(.degrees(model.mediaNudge * -10), axis: (x: 0, y: 1, z: 0))
+    }
+}
+
+/// Six-bar Apple-grade audio waveform:
+/// - Exact Retina pixel alignment (`barWidth: 2.0pt` = 4px, `spacing: 1.5pt` = 3px) so every bar
+///   renders with razor-sharp uniform thickness (zero subpixel "粗粗细细" aliasing).
+/// - Luminous airy artwork-derived tint matching macOS's native Live Activity pill color.
+/// - Driven by 1024-pt AGC FFT when real-time mode is enabled & authorized, settling cleanly to
+///   dots on silence or mute; falls back to 0%-CPU CoreAnimation keyframes when off.
+struct EqualizerBars: View {
+    let isPlaying: Bool
+    var tint: Color = .white
+    var barCount = AudioSpectrumTap.barCount
+    var barWidth: CGFloat = 2.0
+    var spacing: CGFloat = 1.5
+    var maxHeight: CGFloat = 17
+    @Environment(AudioSpectrumTap.self) private var spectrum
+    @Environment(SystemVolume.self) private var volume
+    @AppStorage(Pref.islandRealTimeSpectrum) private var realTimeEnabled = false
+
+    /// Subtle center-weighted luminance matching Apple's Live Activity waveform.
+    private static let opacities: [Double] = [0.74, 0.90, 1.0, 1.0, 0.90, 0.74]
+
+    var body: some View {
+        let totalWidth = CGFloat(barCount) * barWidth + CGFloat(max(barCount - 1, 0)) * spacing
+        let useLiveFFT = realTimeEnabled && spectrum.isReceivingRealAudio
+        let barColor = Self.appleTint(from: tint)
+
+        Group {
+            if useLiveFFT {
+                let silent = !isPlaying || volume.isSilent
+                HStack(alignment: .center, spacing: spacing) {
+                    ForEach(0..<barCount, id: \.self) { index in
+                        let level: CGFloat = silent ? 0 : (index < spectrum.bands.count ? spectrum.bands[index] : 0)
+                        let rawHeight = barWidth + (maxHeight - barWidth) * level
+                        // Snap to 0.5pt (integer Retina pixels) for crisp vertical caps.
+                        let barHeight = (rawHeight * 2).rounded() / 2
+                        Capsule()
+                            .fill(barColor)
+                            .frame(width: barWidth, height: max(barWidth, barHeight))
+                            .opacity(Self.opacities[index % Self.opacities.count])
+                    }
+                }
+                .animation(.interpolatingSpring(mass: 0.24, stiffness: 580, damping: 28), value: spectrum.bands)
+                .animation(.smooth(duration: 0.20), value: silent)
+            } else {
+                EqualizerLayers(
+                    isPlaying: isPlaying && !volume.isSilent,
+                    color: NSColor(barColor),
+                    barCount: barCount,
+                    barWidth: barWidth,
+                    spacing: spacing
+                )
+            }
+        }
+        .frame(width: totalWidth, height: maxHeight)
+        .opacity(isPlaying ? 1 : 0.45)
+        .animation(.smooth(duration: 0.26), value: isPlaying)
+        .accessibilityHidden(true)
+    }
+
+    /// Airy, luminous soft pastel tint derived from the album artwork (matches Apple's native
+    /// Now Playing waveform aesthetic — uniform, crisp, never heavy or muddy).
+    private static func appleTint(from color: Color) -> Color {
+        let ns = NSColor(color)
+        guard let rgb = ns.usingColorSpace(.sRGB) else { return .white.opacity(0.92) }
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        rgb.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        guard s > 0.04 else { return .white.opacity(0.92) }
+        let softSat = min(max(s * 0.42, 0.20), 0.38)
+        let bright = max(b, 0.92)
+        return Color(hue: h, saturation: softSat, brightness: min(bright, 0.96))
+    }
+}
+
+/// Runs as Core Animation keyframes so the window server animates them at full refresh rate with ~0% CPU.
+private struct EqualizerLayers: NSViewRepresentable {
+    let isPlaying: Bool
+    let color: NSColor
+    let barCount: Int
+    let barWidth: CGFloat
+    let spacing: CGFloat
+
+    func makeNSView(context: Context) -> EqualizerNSView {
+        EqualizerNSView(barCount: barCount, barWidth: barWidth, spacing: spacing)
+    }
+
+    func updateNSView(_ view: EqualizerNSView, context: Context) {
+        view.update(isPlaying: isPlaying, color: color)
+    }
+}
+
+final class EqualizerNSView: NSView {
+    private static let barOpacities: [Float] = [0.74, 0.90, 1.0, 1.0, 0.90, 0.74]
+
+    private let bars: [CALayer]
+    private let barWidth: CGFloat
+    private var isPlaying = false
+    private var color: NSColor?
+
+    init(barCount: Int, barWidth: CGFloat, spacing: CGFloat) {
+        self.barWidth = barWidth
+        bars = (0..<barCount).map { _ in CALayer() }
+        super.init(frame: .zero)
+        wantsLayer = true
+        for (index, bar) in bars.enumerated() {
+            bar.cornerRadius = barWidth / 2
+            bar.cornerCurve = .circular
+            bar.opacity = Self.barOpacities[index % Self.barOpacities.count]
+            bar.frame = CGRect(x: CGFloat(index) * (barWidth + spacing), y: 0, width: barWidth, height: barWidth)
+            layer?.addSublayer(bar)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for bar in bars {
+            bar.position.y = bounds.midY
+            if !isPlaying { bar.bounds.size.height = barWidth }
+        }
+        CATransaction.commit()
+        if isPlaying { startDancing() }
+    }
+
+    func update(isPlaying playing: Bool, color newColor: NSColor) {
+        if newColor != color {
+            color = newColor
+            let cg = newColor.cgColor
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            bars.forEach { $0.backgroundColor = cg }
+            CATransaction.commit()
+        }
+        guard playing != isPlaying else { return }
+        isPlaying = playing
+        if playing {
+            startDancing()
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for bar in bars {
+                if let current = bar.presentation()?.bounds { bar.bounds = current }
+                bar.removeAnimation(forKey: "dance")
+            }
+            CATransaction.commit()
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.28)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            bars.forEach { $0.bounds.size.height = barWidth }
+            CATransaction.commit()
+        }
+    }
+
+    private func startDancing() {
+        guard bounds.height > 0 else { return }
+        for (index, bar) in bars.enumerated() {
+            bar.add(Self.dance(for: index, of: bars.count, height: bounds.height, floor: barWidth), forKey: "dance")
+        }
+    }
+
+    private static func dance(for index: Int, of count: Int, height: CGFloat, floor: CGFloat) -> CAKeyframeAnimation {
+        let patterns: [[Double]] = [
+            [0.20, 0.66, 0.30, 0.82, 0.24, 0.58, 0.36, 0.74, 0.20],
+            [0.48, 0.24, 0.88, 0.40, 0.74, 0.28, 0.84, 0.46, 0.48],
+            [0.38, 0.98, 0.34, 0.74, 0.94, 0.38, 0.68, 0.26, 0.38],
+            [0.70, 0.34, 0.92, 0.28, 0.86, 0.48, 0.32, 0.82, 0.70],
+            [0.32, 0.72, 0.26, 0.84, 0.42, 0.76, 0.28, 0.60, 0.32],
+            [0.24, 0.56, 0.32, 0.70, 0.22, 0.62, 0.30, 0.52, 0.24],
+        ]
+        let middle = Double(count - 1) / 2
+        let reach = 1 - 0.34 * abs(Double(index) - middle) / max(middle, 1)
+        let animation = CAKeyframeAnimation(keyPath: "bounds.size.height")
+        animation.values = patterns[index % patterns.count].map { max(floor, height * $0 * reach) }
+        animation.duration = 1.40 + Double((index * 7) % 6) * 0.17
+        animation.timeOffset = Double(index) * 0.29
+        animation.calculationMode = .cubic
+        animation.repeatCount = .infinity
+        animation.isRemovedOnCompletion = false
+        return animation
+    }
+}
+
+/// Clickable live microphone privacy indicator: orange when active, red slashed when hardware-muted.
+struct MicStatusButton: View {
+    let isMuted: Bool
+    var compact = false
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: isMuted ? "mic.slash.fill" : "mic.fill")
+                .font(.system(size: compact ? 10 : 12, weight: .semibold))
+                .foregroundStyle(isMuted ? Color.red.opacity(0.92) : Color.orange)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: compact ? 18 : 22, height: compact ? 18 : 22)
+                .background(
+                    Circle().fill((isMuted ? Color.red : Color.orange).opacity(hovering ? 0.28 : 0.16))
+                )
+                .contentShape(.circle)
+        }
+        .buttonStyle(PressScaleStyle())
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.14), value: hovering)
+        .help(isMuted ? tr("点击取消静音麦克风", "Click to unmute microphone") : tr("点击静音麦克风", "Click to mute microphone"))
+        .accessibilityLabel(isMuted ? tr("麦克风已静音", "Microphone muted") : tr("麦克风开启中", "Microphone active"))
+    }
+}
+
+/// One line of text that glides at native display refresh rate (120Hz on ProMotion) only when it overflows.
+struct MarqueeText: View {
+    let text: String
+    let font: Font
+
+    @State private var textWidth: CGFloat = 0
+    @State private var startedAt = Date.now
+
+    private static let gap: CGFloat = 34
+    private static let speed: Double = 26
+    private static let pause: Double = 2.6
+
+    var body: some View {
+        Text(text)
+            .font(font)
+            .lineLimit(1)
+            .hidden()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .leading) {
+                GeometryReader { proxy in
+                    let overflows = textWidth > proxy.size.width + 1
+                    TimelineView(.animation(paused: !overflows)) { context in
+                        HStack(spacing: Self.gap) {
+                            label
+                            if overflows { label }
+                        }
+                        .offset(x: overflows ? -offset(at: context.date) : 0)
+                    }
+                    .frame(width: proxy.size.width, alignment: .leading)
+                    .mask(fade(enabled: overflows))
+                }
+            }
+            .background(label.hidden().onGeometryChange(for: CGFloat.self) { $0.size.width } action: { textWidth = $0 })
+            .clipped()
+            .onChange(of: text) { startedAt = .now }
+    }
+
+    private var label: some View {
+        Text(text).font(font).lineLimit(1).fixedSize()
+    }
+
+    private func offset(at date: Date) -> CGFloat {
+        let distance = Double(textWidth + Self.gap)
+        let cycle = Self.pause + distance / Self.speed
+        let t = date.timeIntervalSince(startedAt).truncatingRemainder(dividingBy: cycle)
+        return t < Self.pause ? 0 : CGFloat((t - Self.pause) * Self.speed)
+    }
+
+    private func fade(enabled: Bool) -> some View {
+        HStack(spacing: 0) {
+            LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                .frame(width: enabled ? 5 : 0)
+            Rectangle()
+            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                .frame(width: enabled ? 14 : 0)
+        }
+    }
+}
+
+// MARK: - Levels
+
+struct LevelIcon: View {
+    let hud: LevelHUD
+
+    var body: some View {
+        icon
+            .font(.system(size: 13.5, weight: .semibold))
+            .foregroundStyle(hud.isSilent ? .white.opacity(0.45) : .white.opacity(0.92))
+            .contentTransition(.symbolEffect(.replace))
+            .frame(width: 20)
+    }
+
+    private var icon: Image {
+        switch hud.kind {
+        case .volume:
+            if hud.isSilent { return Image(systemName: "speaker.slash.fill") }
+            if let route = hud.route, route.isPersonal { return Image(systemName: route.symbol) }
+            return Image(systemName: "speaker.wave.3.fill", variableValue: hud.value)
+        case .brightness:
+            return Image(systemName: hud.value < 0.5 ? "sun.min.fill" : "sun.max.fill")
+        case .keyboard:
+            return Image(systemName: hud.value < 0.5 ? "light.min" : "light.max")
+        }
+    }
+}
+
+/// Clean, restrained macOS-native level bar with subtle hover thickening and elastic rubber-band
+/// feedback when dragged past 0% or 100%. Defaults to crisp monochrome white (no neon outer bloom).
+struct LevelBar: View {
+    let hud: LevelHUD
+    var onChange: ((Double) -> Void)?
+    var onOverdrag: ((CGFloat) -> Void)?
+
+    @AppStorage(Pref.hudColorful) private var colorful = false
+    @State private var hovering = false
+    @State private var dragging = false
+    @State private var overdrag: CGFloat = 0
+
+    private var stops: [(at: Double, color: RGB)] {
+        guard colorful else { return [(0, RGB(red: 1, green: 1, blue: 1))] }
+        switch hud.kind {
+        case .volume:
+            let green = RGB(red: 0.32, green: 0.84, blue: 0.52)
+            let amber = RGB(red: 0.98, green: 0.76, blue: 0.30)
+            let red = RGB(red: 0.98, green: 0.38, blue: 0.34)
+            return [(0.63, green), (0.68, amber), (0.82, amber), (0.87, red)]
+        case .brightness:
+            return [(0, RGB(red: 0.52, green: 0.52, blue: 0.56)), (1, RGB(red: 1, green: 1, blue: 1))]
+        case .keyboard:
+            return [(0, RGB(red: 0.54, green: 0.58, blue: 0.68)), (1, RGB(red: 0.90, green: 0.93, blue: 1))]
+        }
+    }
+
+    var body: some View {
+        let value = hud.isSilent ? 0 : hud.value
+        let thickness: CGFloat = hovering || dragging ? 7 : 5
+        let color = Self.color(at: value, in: stops)
+        let stretch = abs(overdrag)
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.16))
+                let filled = value > 0 ? max(width * value, thickness) : 0
+                Capsule()
+                    .fill(color.opacity(colorful ? 0.95 : 0.92))
+                    .frame(width: filled)
+            }
+            .frame(height: max(thickness - stretch * 0.14, 4))
+            .scaleEffect(x: 1 + stretch / max(width, 1), y: 1, anchor: overdrag < 0 ? .trailing : .leading)
+            .frame(maxHeight: .infinity)
+            .contentShape(.rect)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        dragging = true
+                        let raw = drag.location.x / max(width, 1)
+                        let clamped = min(max(raw, 0), 1)
+                        onChange?(clamped)
+                        let excess: CGFloat
+                        if raw < 0 {
+                            excess = -rubberBand(-raw * width)
+                        } else if raw > 1 {
+                            excess = rubberBand((raw - 1) * width)
+                        } else {
+                            excess = 0
+                        }
+                        if excess != overdrag {
+                            overdrag = excess
+                            onOverdrag?(excess)
+                        }
+                    }
+                    .onEnded { _ in
+                        dragging = false
+                        if overdrag != 0 {
+                            withAnimation(.interpolatingSpring(mass: 0.7, stiffness: 440, damping: 24)) { overdrag = 0 }
+                            onOverdrag?(0)
+                        }
+                    }
+            )
+        }
+        .frame(height: 22)
+        .onHover { hovering = $0 }
+        .animation(dragging ? .interactiveSpring(duration: 0.10) : .interpolatingSpring(mass: 0.7, stiffness: 420, damping: 32), value: value)
+        .animation(.interpolatingSpring(mass: 0.65, stiffness: 440, damping: 28), value: thickness)
+        .accessibilityElement()
+        .accessibilityValue("\(Int((value * 100).rounded()))%")
+        .accessibilityAdjustableAction { direction in
+            let step = direction == .increment ? 1.0 / 16 : -1.0 / 16
+            onChange?(min(max(value + step, 0), 1))
+        }
+    }
+
+    private func rubberBand(_ delta: CGFloat) -> CGFloat {
+        let limit: CGFloat = 6
+        return limit * (1 - exp(-delta / 26))
+    }
+
+    static func color(at fraction: Double, in stops: [(at: Double, color: RGB)]) -> Color {
+        guard let first = stops.first, let last = stops.last else { return .white }
+        let x = min(max(fraction, 0), 1)
+        if x <= first.at { return first.color.color }
+        if x >= last.at { return last.color.color }
+        let upper = stops.firstIndex { $0.at >= x } ?? stops.count - 1
+        let a = stops[upper - 1], b = stops[upper]
+        let t = (x - a.at) / max(b.at - a.at, 0.0001)
+        let from = a.color.hsb, to = b.color.hsb
+        var hueStep = to.hue - from.hue
+        if abs(hueStep) > 0.5 { hueStep -= hueStep.sign == .minus ? -1 : 1 }
+        let hue = (from.hue + hueStep * t).truncatingRemainder(dividingBy: 1)
+        return Color(hue: hue < 0 ? hue + 1 : hue, saturation: from.saturation + (to.saturation - from.saturation) * t,
+                     brightness: from.brightness + (to.brightness - from.brightness) * t)
+    }
+}
+
+extension RGB {
+    var color: Color { Color(.sRGB, red: red, green: green, blue: blue) }
+}
+
+// MARK: - Batteries
+
+struct BatteryGlyph: View {
+    let level: Int
+    var isCharging = false
+    var tint: Color = .white
+
+    @State private var shown = false
+
+    var body: some View {
+        GeometryReader { proxy in
+            let height = proxy.size.height
+            let nub = max(height * 0.13, 1.5)
+            let bodyWidth = proxy.size.width - nub - 1
+            HStack(spacing: 1) {
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: height * 0.3, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.38), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: height * 0.18, style: .continuous)
+                        .fill(tint)
+                        .frame(width: max((bodyWidth - 4) * CGFloat(shown ? level : 0) / 100, 1.5))
+                        .padding(2)
+                    if isCharging {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: height * 0.62, weight: .heavy))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.55), radius: 1)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(width: bodyWidth)
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(Color.white.opacity(0.38))
+                    .frame(width: nub, height: height * 0.36)
+            }
+        }
+        .onAppear {
+            withAnimation(.interpolatingSpring(mass: 0.9, stiffness: 300, damping: 30)) { shown = true }
+        }
+        .accessibilityElement()
+        .accessibilityLabel(tr("电量 \(level)%", "Battery \(level)%"))
+    }
+}
+
+struct BatteryRing: View {
+    let level: Int
+    var size: CGFloat = 15
+    var lineWidth: CGFloat = 2.4
+
+    @State private var shown = false
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(Color.white.opacity(0.16), lineWidth: lineWidth)
+            Circle()
+                .trim(from: 0, to: shown ? CGFloat(level) / 100 : 0)
+                .stroke(level <= 20 ? Color.red : Color.green, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: size, height: size)
+        .onAppear {
+            withAnimation(.interpolatingSpring(mass: 0.9, stiffness: 280, damping: 28).delay(0.05)) { shown = true }
+        }
+    }
+}
+
+extension BatteryState {
+    var tint: Color {
+        if isPluggedIn { return .green }
+        if level <= 20 { return .red }
+        return ProcessInfo.processInfo.isLowPowerModeEnabled ? .yellow : .white
+    }
+}
+
+/// A crisp circular transport button with subtle hover lift and whisper-light haptic tap.
+struct IslandButton: View {
+    let symbol: String
+    var size: CGFloat = 15
+    let label: String
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button {
+            Haptics.soft()
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: size, weight: .semibold))
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: size * 2.05, height: size * 2.05)
+                .background(Circle().fill(Color.white.opacity(hovering ? 0.13 : 0)))
+                .contentShape(.circle)
+        }
+        .buttonStyle(PressScaleStyle())
+        .foregroundStyle(.white.opacity(hovering ? 1 : 0.90))
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.14), value: hovering)
+        .accessibilityLabel(label)
+    }
+}
+
+struct PressScaleStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.88 : 1)
+            .animation(.interpolatingSpring(mass: 0.6, stiffness: 480, damping: 24), value: configuration.isPressed)
+    }
+}

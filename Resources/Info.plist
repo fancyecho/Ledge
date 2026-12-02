@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh_CN</string>
+	<key>CFBundleDisplayName</key>
+	<string>Ledge</string>
+	<key>CFBundleExecutable</key>
+	<string>Ledge</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>app.ledge.Ledge</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Ledge</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>26.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Ledge 读取系统音频流以在刘海灵动岛中显示实时频谱律动，不会录制或上传任何音频。Ledge samples system audio to drive the real-time spectrum visualizer; no audio is recorded or sent anywhere.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Ledge 在刘海灵动岛里显示已连接的蓝牙设备和电量。Ledge shows connected Bluetooth devices and their battery in the notch island.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Ledge</string>
+	<key>LedgeUpdatePublicKey</key>
+	<string>aiiRc4mDMcAFd8SGiZuHw4QfWilr3GrItEquwNr1QAk=</string>
+	<key>LedgeUpdateRepository</key>
+	<string>fancyecho/Ledge</string>
+</dict>
+</plist>
