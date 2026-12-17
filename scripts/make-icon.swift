@@ -1,259 +1,191 @@
-// Renders Ledge's app icon: a refined dark-titanium macOS tile with a sculpted obsidian notch
-// shelf pouring from the top edge, featuring a luminous pastel album square and six-bar waveform.
-// Usage: swift scripts/make-icon.swift [iconset-dir] [preview.png]
+// Draws Ledge's app icon as an Icon Composer document (Resources/AppIcon.icon), then renders from it the flat
+// Resources/AppIcon.icns (for builds without Xcode) and docs/icon.png.
+// Usage: swift scripts/make-icon.swift [project root] [folder for a strip of the small sizes and other looks]
+// Needs Xcode (for Icon Composer's ictool). build.sh compiles the document with actool.
+//
+// The idea: the notch itself. A porcelain tile is the display; across its top runs the black bezel, the ledge,
+// and from it the island hangs through concave shoulders like the MacBook's. A short aurora waveform plays inside,
+// and its light spills softly onto the screen below. Flat, frontal shapes; the system's Liquid Glass adds the
+// depth, highlights and shadows, and the dark, clear and tinted looks.
 import AppKit
 
-/// Drawn on a 1024 canvas with y pointing up, following the macOS icon grid (824pt body).
-func drawIcon(in ctx: CGContext) {
-    let tileRect = CGRect(x: 100, y: 100, width: 824, height: 824)
-    let tile = superellipse(in: tileRect, exponent: 5)
+let root = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ".")
+let document = root.appendingPathComponent("Resources/AppIcon.icon")
 
-    ctx.layer(shadow: black(0.32), blur: 32, offset: CGSize(width: 0, height: -12)) {
-        // Deep brushed graphite / dark obsidian display backdrop
-        ctx.fillVertical(tile, [
-            (0.0, rgb(0.18, 0.19, 0.23)),
-            (0.55, rgb(0.10, 0.11, 0.14)),
-            (1.0, rgb(0.06, 0.06, 0.08)),
-        ])
+// MARK: Shapes (1024 canvas, y down; the tile fills the canvas and the system masks it to the squircle)
 
-        ctx.clipped(tile) {
-            // Subtle luminous atmospheric glow beneath the notch (ambient artwork bleed)
-            ctx.fillRadial(
-                tile,
-                [(0.0, rgb(0.52, 0.68, 1.0, 0.24)), (0.55, rgb(0.42, 0.50, 0.95, 0.08)), (1.0, rgb(0, 0, 0, 0))],
-                center: CGPoint(x: 512, y: 650),
-                radius: 420
-            )
-            ctx.fillRadial(
-                tile,
-                [(0.0, rgb(0.95, 0.62, 0.72, 0.16)), (1.0, rgb(0, 0, 0, 0))],
-                center: CGPoint(x: 340, y: 690),
-                radius: 260
-            )
+let center = 512.0
+let bezel = 56.0 // the black band across the top, which the island grows out of
+let islandWidth = 540.0, islandBottom = 350.0
+let shoulder = 48.0, cornerRadius = 128.0
 
-            // Top menu-bar hairline bezel
-            let topBar = CGPath(rect: CGRect(x: 100, y: 848, width: 824, height: 76), transform: nil)
-            ctx.fillVertical(topBar, [(0, rgb(0.03, 0.03, 0.04, 0.92)), (1, rgb(0.02, 0.02, 0.03, 0.98))])
-
-            // Sculpted obsidian notch island pouring seamlessly from the top edge
-            let notch = notchPath(centerX: 512, topY: 924, bodyWidth: 590, height: 292, shoulder: 56, radius: 96)
-            ctx.saveGState()
-            ctx.setShadow(offset: CGSize(width: 0, height: -22), blur: 52, color: black(0.65))
-            ctx.addPath(notch)
-            ctx.setFillColor(rgb(0.02, 0.02, 0.025))
-            ctx.fillPath()
-            ctx.restoreGState()
-
-            // Whisper-thin precision specular rim along the island's lower edge
-            ctx.saveGState()
-            ctx.addPath(notch)
-            ctx.setStrokeColor(white(0.18))
-            ctx.setLineWidth(3.0)
-            ctx.strokePath()
-            ctx.restoreGState()
-
-            // Left: mini luminous gradient album tile inside the notch
-            let artRect = CGRect(x: 274, y: 692, width: 124, height: 124)
-            let artPath = CGPath(roundedRect: artRect, cornerWidth: 30, cornerHeight: 30, transform: nil)
-            ctx.fillVertical(artPath, [
-                (0.0, rgb(0.62, 0.80, 1.0)),
-                (0.55, rgb(0.58, 0.62, 0.98)),
-                (1.0, rgb(0.95, 0.62, 0.74)),
-            ])
-            ctx.saveGState()
-            ctx.addPath(artPath)
-            ctx.setStrokeColor(white(0.32))
-            ctx.setLineWidth(2.5)
-            ctx.strokePath()
-            ctx.restoreGState()
-
-            // Right: signature 6-bar airy pastel waveform
-            let heights: [CGFloat] = [44, 86, 114, 102, 74, 38]
-            let opacities: [CGFloat] = [0.74, 0.90, 1.0, 1.0, 0.90, 0.74]
-            let barW: CGFloat = 18
-            let gap: CGFloat = 14
-            let startX: CGFloat = 572
-            let centerY: CGFloat = 754
-            for i in 0..<heights.count {
-                let h = heights[i]
-                let x = startX + CGFloat(i) * (barW + gap)
-                let rect = CGRect(x: x, y: centerY - h / 2, width: barW, height: h)
-                let bar = pill(rect)
-                ctx.saveGState()
-                ctx.addPath(bar)
-                ctx.setFillColor(rgb(0.84, 0.90, 1.0, opacities[i]))
-                ctx.fillPath()
-                ctx.restoreGState()
-            }
-
-            // Lower sleek scrubber bar hinting at expanded media elegance
-            let track = pill(CGRect(x: 274, y: 318, width: 476, height: 18))
-            ctx.saveGState()
-            ctx.addPath(track)
-            ctx.setFillColor(white(0.10))
-            ctx.fillPath()
-            ctx.restoreGState()
-
-            let progress = pill(CGRect(x: 274, y: 318, width: 296, height: 18))
-            ctx.fillVertical(progress, [(0, white(0.72)), (1, white(0.52))])
-
-            // Subtle minimal media play glyph centered beneath the notch
-            drawMinimalControls(in: ctx, centerX: 512, centerY: 458)
-        }
-
-        // Crisp machined inner rim around the whole macOS app tile
-        ctx.innerShadow(tile, color: white(0.24), blur: 6, offset: CGSize(width: 0, height: -2))
-        ctx.saveGState()
-        ctx.addPath(tile)
-        ctx.setStrokeColor(white(0.14))
-        ctx.setLineWidth(3)
-        ctx.strokePath()
-        ctx.restoreGState()
-    }
+/// The bezel and island as one shape: the band runs past both sides of the canvas, then drops into the island
+/// through concave shoulders, down straight sides to a wide rounded base.
+func notchPath() -> String {
+    let left = center - islandWidth / 2, right = center + islandWidth / 2
+    let t = bezel, s = shoulder, r = cornerRadius, bottom = islandBottom
+    let k = 0.552 // control length of a Bézier quarter circle
+    return """
+        M -8 -8 L 1032 -8 L 1032 \(t) L \(right + s) \(t) \
+        C \(right + s - s * k) \(t) \(right) \(t + s - s * k) \(right) \(t + s) \
+        L \(right) \(bottom - r) \
+        C \(right) \(bottom - r + r * k) \(right - r + r * k) \(bottom) \(right - r) \(bottom) \
+        L \(left + r) \(bottom) \
+        C \(left + r - r * k) \(bottom) \(left) \(bottom - r + r * k) \(left) \(bottom - r) \
+        L \(left) \(t + s) \
+        C \(left) \(t + s - s * k) \(left - s + s * k) \(t) \(left - s) \(t) \
+        L -8 \(t) Z
+        """
 }
 
-func drawMinimalControls(in ctx: CGContext, centerX: CGFloat, centerY: CGFloat) {
-    // Pause / play-inspired twin rounded bars at low contrast so the notch remains the hero
-    let barW: CGFloat = 20
-    let barH: CGFloat = 58
-    let offset: CGFloat = 20
-    for sign in [-1.0, 1.0] as [CGFloat] {
-        let r = CGRect(x: centerX + sign * offset - barW / 2, y: centerY - barH / 2, width: barW, height: barH)
-        ctx.saveGState()
-        ctx.addPath(pill(r))
-        ctx.setFillColor(white(0.28))
-        ctx.fillPath()
-        ctx.restoreGState()
-    }
+func pill(x: Double, y: Double, width: Double, height: Double) -> String {
+    let r = min(width, height) / 2
+    return "<rect x=\"\(x)\" y=\"\(y)\" width=\"\(width)\" height=\"\(height)\" rx=\"\(r)\"/>"
 }
 
-/// Concave-shoulder notch shape drawn in CoreGraphics y-up coordinates.
-func notchPath(centerX: CGFloat, topY: CGFloat, bodyWidth: CGFloat, height: CGFloat, shoulder: CGFloat, radius: CGFloat) -> CGPath {
-    let minX = centerX - bodyWidth / 2 - shoulder
-    let maxX = centerX + bodyWidth / 2 + shoulder
-    let bottomY = topY - height
-    let ks: CGFloat = 0.58
-    let kc: CGFloat = 0.62
-    let p = CGMutablePath()
-    p.move(to: CGPoint(x: minX, y: topY))
-    p.addCurve(
-        to: CGPoint(x: minX + shoulder, y: topY - shoulder),
-        control1: CGPoint(x: minX + shoulder * ks, y: topY),
-        control2: CGPoint(x: minX + shoulder, y: topY - shoulder * (1 - ks))
-    )
-    p.addLine(to: CGPoint(x: minX + shoulder, y: bottomY + radius))
-    p.addCurve(
-        to: CGPoint(x: minX + shoulder + radius, y: bottomY),
-        control1: CGPoint(x: minX + shoulder, y: bottomY + radius * (1 - kc)),
-        control2: CGPoint(x: minX + shoulder + radius * (1 - kc), y: bottomY)
-    )
-    p.addLine(to: CGPoint(x: maxX - shoulder - radius, y: bottomY))
-    p.addCurve(
-        to: CGPoint(x: maxX - shoulder, y: bottomY + radius),
-        control1: CGPoint(x: maxX - shoulder - radius * (1 - kc), y: bottomY),
-        control2: CGPoint(x: maxX - shoulder, y: bottomY + radius * (1 - kc))
-    )
-    p.addLine(to: CGPoint(x: maxX - shoulder, y: topY - shoulder))
-    p.addCurve(
-        to: CGPoint(x: maxX, y: topY),
-        control1: CGPoint(x: maxX - shoulder, y: topY - shoulder * (1 - ks)),
-        control2: CGPoint(x: maxX - shoulder * ks, y: topY)
-    )
-    p.closeSubpath()
-    return p
+// Five bars of Ledge's now-playing waveform, centered in the part of the island below the bezel.
+let barHeights = [54.0, 104.0, 146.0, 104.0, 54.0]
+let barWidth = 32.0, barGap = 24.0
+let waveWidth = Double(barHeights.count) * barWidth + Double(barHeights.count - 1) * barGap
+let waveLeft = center - waveWidth / 2, waveMidY = (bezel + islandBottom) / 2 + 4
+
+func waveform() -> String {
+    barHeights.enumerated().map { i, h in
+        pill(x: waveLeft + Double(i) * (barWidth + barGap), y: waveMidY - h / 2, width: barWidth, height: h)
+    }.joined()
 }
 
-// MARK: - Drawing helpers
-
-let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
-func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> CGColor { CGColor(colorSpace: srgb, components: [r, g, b, a])! }
-func white(_ a: CGFloat) -> CGColor { rgb(1, 1, 1, a) }
-func black(_ a: CGFloat) -> CGColor { rgb(0, 0, 0, a) }
-func pill(_ r: CGRect) -> CGPath { CGPath(roundedRect: r, cornerWidth: min(r.width, r.height) / 2, cornerHeight: min(r.width, r.height) / 2, transform: nil) }
-
-extension CGContext {
-    func clipped(_ path: CGPath, _ body: () -> Void) {
-        saveGState(); addPath(path); clip(); body(); restoreGState()
-    }
-
-    func fillVertical(_ path: CGPath, _ stops: [(CGFloat, CGColor)], top: CGFloat? = nil, bottom: CGFloat? = nil) {
-        let b = path.boundingBoxOfPath
-        let gradient = CGGradient(colorsSpace: srgb, colors: stops.map(\.1) as CFArray, locations: stops.map(\.0))!
-        clipped(path) {
-            drawLinearGradient(gradient, start: CGPoint(x: b.midX, y: top ?? b.maxY), end: CGPoint(x: b.midX, y: bottom ?? b.minY),
-                               options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-        }
-    }
-
-    func fillRadial(_ path: CGPath, _ stops: [(CGFloat, CGColor)], center: CGPoint, radius: CGFloat) {
-        let gradient = CGGradient(colorsSpace: srgb, colors: stops.map(\.1) as CFArray, locations: stops.map(\.0))!
-        clipped(path) {
-            drawRadialGradient(gradient, startCenter: center, startRadius: 0, endCenter: center, endRadius: radius,
-                               options: [.drawsAfterEndLocation])
-        }
-    }
-
-    func innerShadow(_ path: CGPath, color: CGColor, blur: CGFloat, offset: CGSize) {
-        clipped(path) {
-            setShadow(offset: offset, blur: blur, color: color)
-            let ring = CGMutablePath()
-            ring.addRect(path.boundingBoxOfPath.insetBy(dx: -400, dy: -400))
-            ring.addPath(path)
-            addPath(ring)
-            setFillColor(black(1))
-            fillPath(using: .evenOdd)
-        }
-    }
-
-    func layer(shadow color: CGColor, blur: CGFloat, offset: CGSize, _ body: () -> Void) {
-        saveGState()
-        setShadow(offset: offset, blur: blur, color: color)
-        beginTransparencyLayer(auxiliaryInfo: nil)
-        body()
-        endTransparencyLayer()
-        restoreGState()
-    }
+func stops(_ list: [(Double, String)]) -> String {
+    list.map { "<stop offset=\"\($0.0)\" stop-color=\"\($0.1)\"/>" }.joined()
 }
 
-func superellipse(in rect: CGRect, exponent n: CGFloat) -> CGPath {
-    let path = CGMutablePath()
-    let a = rect.width / 2, b = rect.height / 2
-    let c = CGPoint(x: rect.midX, y: rect.midY)
-    let steps = 720
-    for i in 0...steps {
-        let t = CGFloat(i) / CGFloat(steps) * 2 * .pi
-        let ct = cos(t), st = sin(t)
-        let x = c.x + a * copysign(pow(abs(ct), 2 / n), ct)
-        let y = c.y + b * copysign(pow(abs(st), 2 / n), st)
-        i == 0 ? path.move(to: CGPoint(x: x, y: y)) : path.addLine(to: CGPoint(x: x, y: y))
-    }
-    path.closeSubpath()
-    return path
+func svg(_ body: String, _ defs: String = "") -> String {
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1024\" height=\"1024\" viewBox=\"0 0 1024 1024\">"
+        + "<defs>\(defs)</defs>\(body)</svg>"
 }
 
-func renderPNG(pixels: Int) -> Data {
+let island = svg(
+    "<path d=\"\(notchPath())\" fill=\"url(#ink)\"/>",
+    "<linearGradient id=\"ink\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\">\(stops([(0, "#16171C"), (1, "#050507")]))</linearGradient>"
+)
+// One aurora across all five bars, sky blue through periwinkle to rose, rather than one per bar.
+let wave = svg(
+    "<g fill=\"url(#aurora)\">\(waveform())</g>",
+    "<linearGradient id=\"aurora\" gradientUnits=\"userSpaceOnUse\" x1=\"\(waveLeft)\" y1=\"0\" "
+        + "x2=\"\(waveLeft + waveWidth)\" y2=\"0\">\(stops([(0, "#9CC8FF"), (0.5, "#A9A2FF"), (1, "#F5A8C8")]))</linearGradient>"
+)
+// The waveform's light on the screen below the island: a wide, low ellipse of periwinkle warming to rose at its rim.
+let glow = svg(
+    "<ellipse cx=\"\(center)\" cy=\"\(islandBottom + 20)\" rx=\"480\" ry=\"300\" fill=\"url(#glow)\"/>",
+    "<radialGradient id=\"glow\" cx=\"0.5\" cy=\"0.5\" r=\"0.5\">"
+        + "<stop offset=\"0\" stop-color=\"#8494FF\" stop-opacity=\"0.62\"/>"
+        + "<stop offset=\"0.38\" stop-color=\"#B2A2F7\" stop-opacity=\"0.30\"/>"
+        + "<stop offset=\"0.7\" stop-color=\"#F4B4CC\" stop-opacity=\"0.10\"/>"
+        + "<stop offset=\"1\" stop-color=\"#F2A9C4\" stop-opacity=\"0\"/></radialGradient>"
+)
+
+// MARK: Document
+
+func group(_ file: String, glass: Bool, shadow: Double?) -> [String: Any] {
+    ["layers": [["glass": glass, "image-name": file, "name": String(file.dropLast(4))]],
+     "lighting": "individual", "specular": glass,
+     "shadow": shadow.map { ["kind": "layer-color", "opacity": $0] } ?? ["kind": "none", "opacity": 0],
+     "translucency": ["enabled": false, "value": 0]]
+}
+
+let assets = ["wave.svg": wave, "island.svg": island, "glow.svg": glow]
+// Front to back: the waveform, the island (glass, so its edges catch the light), and the glow (plain light, no glass).
+let groups = [
+    group("wave.svg", glass: true, shadow: nil),
+    group("island.svg", glass: true, shadow: 0.35),
+    group("glow.svg", glass: false, shadow: nil),
+]
+
+let icon: [String: Any] = [
+    // Porcelain: a cool white that greys a touch toward the bottom, so the island is the only dark thing.
+    // In Dark Mode the tile turns to a lifted graphite, so the pure-black island still stands out against it.
+    "fill-specializations": [
+        ["value": ["linear-gradient": ["display-p3:0.992,0.992,1.000,1.000", "display-p3:0.910,0.914,0.940,1.000"]]],
+        ["appearance": "dark",
+         "value": ["linear-gradient": ["display-p3:0.250,0.255,0.290,1.000", "display-p3:0.150,0.153,0.175,1.000"]]],
+    ],
+    "groups": groups,
+    "supported-platforms": ["squares": ["macOS"]],
+]
+
+let fm = FileManager.default
+try? fm.removeItem(at: document)
+try! fm.createDirectory(at: document.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+for (name, content) in assets {
+    try! content.write(to: document.appendingPathComponent("Assets/\(name)"), atomically: true, encoding: .utf8)
+}
+let json = try! JSONSerialization.data(withJSONObject: icon, options: [.prettyPrinted, .sortedKeys])
+try! json.write(to: document.appendingPathComponent("icon.json"))
+
+// MARK: Renders
+
+@discardableResult
+func run(_ tool: String, _ arguments: [String]) -> String {
+    let pipe = Pipe()
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: tool)
+    task.arguments = arguments
+    task.standardOutput = pipe
+    try! task.run()
+    let output = pipe.fileHandleForReading.readDataToEndOfFile()
+    task.waitUntilExit()
+    precondition(task.terminationStatus == 0, "\(tool) failed")
+    return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+let ictool = run("/usr/bin/xcode-select", ["-p"]) + "/../Applications/Icon Composer.app/Contents/Executables/ictool"
+let scratch = fm.temporaryDirectory.appendingPathComponent("ledge-icon-\(ProcessInfo.processInfo.processIdentifier)")
+try! fm.createDirectory(at: scratch, withIntermediateDirectories: true)
+defer { try? fm.removeItem(at: scratch) }
+
+/// ictool exports the bare tile edge to edge; a flat .icns sits on the macOS grid instead (an 824 body in a
+/// 1024 frame) with the system's soft drop shadow, so it matches the other icons in Finder.
+func render(pixels: Int, rendition: String = "Default", to output: URL) {
+    let body = Int((Double(pixels) * 824 / 1024).rounded())
+    let tile = scratch.appendingPathComponent("tile-\(rendition)-\(body).png")
+    run(ictool, [document.path, "--export-image", "--output-file", tile.path, "--platform", "macOS",
+                 "--rendition", rendition, "--width", "\(body)", "--height", "\(body)", "--scale", "1"])
+    let image = NSImage(contentsOf: tile)!
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8,
                                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
                                bytesPerRow: 0, bitsPerPixel: 0)!
-    let context = NSGraphicsContext(bitmapImageRep: rep)!
-    let ctx = context.cgContext
-    ctx.scaleBy(x: CGFloat(pixels) / 1024, y: CGFloat(pixels) / 1024)
-    ctx.setShouldAntialias(true)
-    drawIcon(in: ctx)
-    context.flushGraphics()
-    return rep.representation(using: .png, properties: [:])!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    let unit = Double(pixels) / 1024
+    let shadow = NSShadow()
+    shadow.shadowColor = NSColor.black.withAlphaComponent(0.28)
+    shadow.shadowBlurRadius = 20 * unit
+    shadow.shadowOffset = NSSize(width: 0, height: -8 * unit)
+    shadow.set()
+    let origin = (Double(pixels) - Double(body)) / 2
+    image.draw(in: NSRect(x: origin, y: origin, width: Double(body), height: Double(body)))
+    NSGraphicsContext.restoreGraphicsState()
+    try! rep.representation(using: .png, properties: [:])!.write(to: output)
 }
 
-let arguments = CommandLine.arguments
-let iconset = URL(fileURLWithPath: arguments.count > 1 ? arguments[1] : "build/AppIcon.iconset")
-try? FileManager.default.removeItem(at: iconset)
-try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
+let iconset = scratch.appendingPathComponent("AppIcon.iconset")
+try! fm.createDirectory(at: iconset, withIntermediateDirectories: true)
 for base in [16, 32, 128, 256, 512] {
-    for scale in [1, 2] {
-        let name = scale == 1 ? "icon_\(base)x\(base).png" : "icon_\(base)x\(base)@2x.png"
-        try renderPNG(pixels: base * scale).write(to: iconset.appendingPathComponent(name))
+    render(pixels: base, to: iconset.appendingPathComponent("icon_\(base)x\(base).png"))
+    render(pixels: base * 2, to: iconset.appendingPathComponent("icon_\(base)x\(base)@2x.png"))
+}
+run("/usr/bin/iconutil", ["-c", "icns", iconset.path, "-o", root.appendingPathComponent("Resources/AppIcon.icns").path])
+let preview = root.appendingPathComponent("docs/icon.png")
+try? fm.removeItem(at: preview)
+try! fm.copyItem(at: iconset.appendingPathComponent("icon_512x512@2x.png"), to: preview)
+
+// The small sizes plus the dark look, to check the icon still reads in the Dock, in Finder lists and in Dark Mode.
+if CommandLine.arguments.count > 2 {
+    let strip = URL(fileURLWithPath: CommandLine.arguments[2])
+    try? fm.removeItem(at: strip)
+    try! fm.copyItem(at: iconset, to: strip)
+    for rendition in ["Dark", "ClearLight", "ClearDark", "TintedLight", "TintedDark"] {
+        render(pixels: 512, rendition: rendition, to: strip.appendingPathComponent("look-\(rendition).png"))
     }
 }
-if arguments.count > 2 {
-    try renderPNG(pixels: 1024).write(to: URL(fileURLWithPath: arguments[2]))
-}
+print("wrote \(document.path), Resources/AppIcon.icns and docs/icon.png")

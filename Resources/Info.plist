@@ -10,6 +10,8 @@
 	<string>Ledge</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>app.ledge.Ledge</string>
 	<key>CFBundleInfoDictionaryVersion</key>
