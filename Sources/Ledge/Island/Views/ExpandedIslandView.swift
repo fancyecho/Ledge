@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The expanded island: balanced top wings (source or battery + optional mic/tray pills + compact date),
-/// a refined two-tier media player with ambient color bleed & optional live lyrics, or the Micro-Tray / utility shelf.
+/// a refined two-tier media player with ambient color bleed & optional live lyrics, or the Tray / utility shelf.
 struct ExpandedIslandView: View {
     let reservesHeroArtwork: Bool
     @Environment(IslandModel.self) private var model
@@ -22,7 +22,7 @@ struct ExpandedIslandView: View {
                         startRadius: 4,
                         endRadius: 195
                     )
-                    .animation(.smooth(duration: 0.65), value: accent)
+                    .animation(IslandMotion.ambient, value: accent)
                     .allowsHitTesting(false)
                 }
 
@@ -43,7 +43,7 @@ struct ExpandedIslandView: View {
                         } else if model.isLocked {
                             NothingPlaying()
                                 .padding(.top, 16)
-                        } else if !tray.isEmpty {
+                        } else if tray.showsShelf {
                             TrayShelfView()
                                 .padding(.top, 8)
                         } else {
@@ -67,16 +67,16 @@ private struct NothingPlaying: View {
         HStack(spacing: 12) {
             Image(systemName: "music.note")
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.white.opacity(0.38))
+                .foregroundStyle(.ink(.quaternary))
                 .frame(width: 40, height: 40)
                 .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(tr("没有正在播放的内容", "Nothing playing"))
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.78))
+                    .font(.island(.headline, weight: .semibold))
+                    .foregroundStyle(.ink(.secondary))
                 Text(tr("在任意 App 中播放即可在此控制", "Play media in any app to control it here"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .font(.island(.footnote))
+                    .foregroundStyle(.ink(.quaternary))
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
@@ -101,8 +101,8 @@ private struct TopWings: View {
         } trailing: {
             trailing
         }
-        .font(.system(size: 11.5, weight: .medium))
-        .foregroundStyle(.white.opacity(0.62))
+        .font(.island(.footnote, weight: .medium))
+        .foregroundStyle(.ink(.tertiary))
     }
 
     @ViewBuilder
@@ -121,8 +121,8 @@ private struct TopWings: View {
                     BatteryGlyph(level: battery.level, isCharging: battery.isPluggedIn && battery.isCharging, tint: battery.tint)
                         .frame(width: 21, height: 10)
                     Text("\(battery.level)%")
-                        .font(.system(size: 11.5, weight: .semibold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.75))
+                        .font(.island(.footnote, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.ink(.secondary))
                 }
             }
 
@@ -136,22 +136,22 @@ private struct TopWings: View {
 
     private var trailing: some View {
         HStack(alignment: .center, spacing: 8) {
-            if hasMedia && !tray.isEmpty && !model.isLocked {
+            if hasMedia && tray.showsShelf && !model.isLocked {
                 Button {
                     Haptics.soft()
-                    withAnimation(IslandController.open) {
+                    withAnimation(IslandMotion.open) {
                         model.expandedPage = model.expandedPage == .main ? .tray : .main
                     }
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: model.expandedPage == .tray ? "music.note" : "tray.full.fill")
-                            .font(.system(size: 10, weight: .semibold))
-                        if model.expandedPage == .main {
+                            .font(.island(.caption, weight: .semibold))
+                        if model.expandedPage == .main, !tray.isEmpty {
                             Text("\(tray.items.count)")
-                                .font(.system(size: 10, weight: .bold, design: .rounded).monospacedDigit())
+                                .font(.island(.caption, weight: .bold, design: .rounded).monospacedDigit())
                         }
                     }
-                    .foregroundStyle(.white.opacity(0.82))
+                    .foregroundStyle(.ink(.secondary))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                     .background(Capsule().fill(Color.white.opacity(model.expandedPage == .tray ? 0.18 : 0.10)))
@@ -163,11 +163,11 @@ private struct TopWings: View {
 
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(settings.weekdayLabel(for: now))
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.island(.footnote, weight: .medium))
                     .foregroundStyle(Color(red: 1, green: 0.42, blue: 0.38))
                 Text("\(settings.dayNumber(for: now))")
-                    .font(.system(size: 13.5, weight: .semibold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.90))
+                    .font(.island(.headline, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(.ink(.primary))
             }
             .fixedSize()
         }
@@ -200,15 +200,19 @@ private struct WidePlayer: View {
                 }
 
                 VStack(alignment: .leading, spacing: 5) {
-                    VStack(alignment: .leading, spacing: 1.5) {
-                        MarqueeText(text: media.track?.title ?? "", font: .system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.95))
-                        Text(media.track?.artist ?? "")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.white.opacity(0.55))
-                            .lineLimit(1)
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            MarqueeText(text: media.track?.title ?? "", font: .island(.headline, weight: .semibold))
+                                .foregroundStyle(.ink(.primary))
+                            Text(media.track?.artist ?? "")
+                                .font(.island(.footnote))
+                                .foregroundStyle(.ink(.tertiary))
+                                .lineLimit(1)
+                        }
+                        .offset(x: model.mediaNudge * 10)
+                        EqualizerBars(isPlaying: media.isPlaying, tint: media.accent ?? .white, maxHeight: 14)
+                            .padding(.top, 2)
                     }
-                    .offset(x: model.mediaNudge * 10)
 
                     HStack(spacing: 0) {
                         HStack(spacing: 4) {
@@ -221,8 +225,8 @@ private struct WidePlayer: View {
                             IslandButton(symbol: "forward.fill", size: 12, label: tr("下一首", "Next")) { media.send(.next) }
                         }
                         Spacer(minLength: 8)
-                        EqualizerBars(isPlaying: media.isPlaying, tint: media.accent ?? .white, maxHeight: 14)
-                            .padding(.trailing, 8)
+                        PlayerVolume()
+                            .padding(.trailing, 4)
                         OutputPicker()
                     }
                 }
@@ -235,6 +239,50 @@ private struct WidePlayer: View {
 
             TimedProgress()
         }
+    }
+}
+
+/// Volume right in the player: click the speaker to mute, drag the bar to set it.
+private struct PlayerVolume: View {
+    @Environment(SystemVolume.self) private var volume
+    @Environment(IslandModel.self) private var model
+
+    var body: some View {
+        let hud = LevelHUD(kind: .volume, value: volume.level, isMuted: volume.isMuted)
+        HStack(spacing: 4) {
+            Button {
+                Haptics.soft()
+                quiet(for: 0.5)
+                volume.toggleMute()
+            } label: {
+                Image(systemName: hud.isSilent ? "speaker.slash.fill" : "speaker.wave.2.fill", variableValue: hud.value)
+                    .font(.island(.footnote, weight: .semibold))
+                    .foregroundStyle(.white.opacity(hud.isSilent ? 0.48 : 0.72))
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 18, height: 22)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(PressScaleStyle())
+            .help(hud.isSilent ? tr("取消静音", "Unmute") : tr("静音", "Mute"))
+
+            LevelBar(
+                hud: hud,
+                restingThickness: 4,
+                onChange: { volume.setLevel($0) },
+                onEditingChanged: { editing in
+                    if editing { model.playerVolumeQuietUntil = .distantFuture } else { quiet(for: 0.5) }
+                }
+            )
+            .frame(width: 68)
+        }
+        .disabled(!volume.canSetVolume)
+        .opacity(volume.canSetVolume ? 1 : 0.4)
+        .accessibilityLabel(tr("音量", "Volume"))
+    }
+
+    /// CoreAudio reports the change a beat later; keep the top-wing HUD from echoing it.
+    private func quiet(for seconds: TimeInterval) {
+        model.playerVolumeQuietUntil = .now.addingTimeInterval(seconds)
     }
 }
 
@@ -257,9 +305,12 @@ struct OutputPicker: View {
                 }
             }
         } label: {
-            Image(systemName: bluetooth.refine(volume.route).symbol)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white.opacity(hovering ? 0.95 : 0.58))
+            // Headphones show as themselves; speakers get the output glyph, since the volume
+            // control beside this already has a speaker in it.
+            let route = bluetooth.refine(volume.route)
+            Image(systemName: route.isPersonal ? route.symbol : "airplayaudio")
+                .font(.island(.body, weight: .semibold))
+                .foregroundStyle(.ink(hovering ? .primary : .tertiary))
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: 24, height: 22)
                 .background(Circle().fill(Color.white.opacity(hovering ? 0.13 : 0)))
@@ -270,7 +321,7 @@ struct OutputPicker: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.14), value: hovering)
+        .animation(IslandMotion.highlight, value: hovering)
         .help(volume.route.name.isEmpty ? tr("选择输出设备", "Choose where it plays") : tr("正在通过「\(volume.route.name)」播放", "Playing on \(volume.route.name)"))
         .accessibilityLabel(tr("输出设备", "Output device"))
     }
@@ -278,20 +329,23 @@ struct OutputPicker: View {
 
 private struct TimedProgress: View {
     @Environment(NowPlayingService.self) private var media
+    /// Where a drag on the bar would seek to (0...1), so the times show the target while dragging.
+    @State private var scrub: Double?
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let duration = media.duration
-            let position = media.position(at: context.date)
+            let position = scrub.map { $0 * duration } ?? media.position(at: context.date)
             HStack(spacing: 8) {
                 Text(Self.format(position))
+                    .foregroundStyle(.white.opacity(scrub == nil ? 0.48 : 0.9))
                     .frame(width: 34, alignment: .leading)
-                MiniProgress()
+                MiniProgress(scrub: $scrub)
                 Text("-" + Self.format(max(duration - position, 0)))
                     .frame(width: 38, alignment: .trailing)
             }
-            .font(.system(size: 10, weight: .medium).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.45))
+            .font(.island(.caption, weight: .medium).monospacedDigit())
+            .foregroundStyle(.ink(.quaternary))
             .opacity(duration > 0 ? 1 : 0)
         }
     }
@@ -308,7 +362,7 @@ private struct TimedProgress: View {
 /// Hairline playback scrubber; thickens smoothly on hover and drags cleanly to seek.
 private struct MiniProgress: View {
     @Environment(NowPlayingService.self) private var media
-    @State private var scrub: Double?
+    @Binding var scrub: Double?
     @State private var hovering = false
 
     var body: some View {
@@ -343,7 +397,7 @@ private struct MiniProgress: View {
                 )
             }
             .opacity(duration > 0 ? 1 : 0)
-            .animation(.interpolatingSpring(mass: 0.65, stiffness: 440, damping: 28), value: active)
+            .animation(IslandMotion.hover, value: active)
         }
         .frame(height: 10)
         .onHover { hovering = $0 }

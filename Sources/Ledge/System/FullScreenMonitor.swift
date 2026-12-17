@@ -43,6 +43,7 @@ final class FullScreenMonitor {
         observers = []
         pollTask?.cancel()
         pollTask = nil
+        isFullScreen = false
     }
 
     func refresh() {

@@ -188,6 +188,11 @@ struct HotKeyRecorder: View {
                     .foregroundStyle(.secondary)
             } else {
                 switch settings.islandHotKeyStatus {
+                case .registered where settings.islandHotKey?.takesOverTyping == true:
+                    Label(tr("只用 ⌥ 的组合会占用这个键在所有 App 里的输入（如 ⌥C 打出 ç），建议加上 ⌃ 或 ⌘",
+                             "⌥-only shortcuts take that key from typing in every app (⌥C types ç). Consider adding ⌃ or ⌘."),
+                          systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
                 case .registered:
                     Label(tr("已注册", "Registered"), systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)

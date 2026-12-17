@@ -26,7 +26,7 @@ struct ArtworkView: View {
                 shape.fill(Color.white.opacity(0.09))
                 Image(systemName: "music.note")
                     .font(.system(size: size * 0.40, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(.ink(.quaternary))
             }
         }
         .frame(width: size, height: size)
@@ -34,17 +34,17 @@ struct ArtworkView: View {
         .overlay { shape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5) }
         .scaleEffect(media.isPlaying || media.track == nil ? 1 : 0.93)
         .brightness(media.isPlaying || media.track == nil ? 0 : -0.10)
-        .animation(.interpolatingSpring(mass: 0.8, stiffness: 360, damping: 26), value: media.isPlaying)
-        .animation(.smooth(duration: 0.28), value: media.artwork)
+        .animation(IslandMotion.open, value: media.isPlaying)
+        .animation(IslandMotion.swap, value: media.artwork)
         .offset(x: model.mediaNudge * size * 0.24)
         .rotation3DEffect(.degrees(model.mediaNudge * -10), axis: (x: 0, y: 1, z: 0))
     }
 }
 
-/// Six-bar Apple-grade audio waveform:
+/// Six-bar audio waveform:
 /// - Exact Retina pixel alignment (`barWidth: 2.0pt` = 4px, `spacing: 1.5pt` = 3px) so every bar
 ///   renders with razor-sharp uniform thickness (zero subpixel "粗粗细细" aliasing).
-/// - Luminous airy artwork-derived tint matching macOS's native Live Activity pill color.
+/// - A soft tint taken from the artwork, light enough to read on black.
 /// - Driven by 1024-pt AGC FFT when real-time mode is enabled & authorized, settling cleanly to
 ///   dots on silence or mute; falls back to 0%-CPU CoreAnimation keyframes when off.
 struct EqualizerBars: View {
@@ -58,7 +58,7 @@ struct EqualizerBars: View {
     @Environment(SystemVolume.self) private var volume
     @AppStorage(Pref.islandRealTimeSpectrum) private var realTimeEnabled = false
 
-    /// Subtle center-weighted luminance matching Apple's Live Activity waveform.
+    /// Center-weighted brightness so the shape reads as a waveform, not a bar chart.
     private static let opacities: [Double] = [0.74, 0.90, 1.0, 1.0, 0.90, 0.74]
 
     var body: some View {
@@ -81,8 +81,8 @@ struct EqualizerBars: View {
                             .opacity(Self.opacities[index % Self.opacities.count])
                     }
                 }
-                .animation(.interpolatingSpring(mass: 0.24, stiffness: 580, damping: 28), value: spectrum.bands)
-                .animation(.smooth(duration: 0.20), value: silent)
+                .animation(IslandMotion.meter, value: spectrum.bands)
+                .animation(IslandMotion.swap, value: silent)
             } else {
                 EqualizerLayers(
                     isPlaying: isPlaying && !volume.isSilent,
@@ -95,12 +95,11 @@ struct EqualizerBars: View {
         }
         .frame(width: totalWidth, height: maxHeight)
         .opacity(isPlaying ? 1 : 0.45)
-        .animation(.smooth(duration: 0.26), value: isPlaying)
+        .animation(IslandMotion.swap, value: isPlaying)
         .accessibilityHidden(true)
     }
 
-    /// Airy, luminous soft pastel tint derived from the album artwork (matches Apple's native
-    /// Now Playing waveform aesthetic — uniform, crisp, never heavy or muddy).
+    /// A light pastel version of the artwork's accent: saturated colors look heavy as thin bars on black.
     private static func appleTint(from color: Color) -> Color {
         let ns = NSColor(color)
         guard let rgb = ns.usingColorSpace(.sRGB) else { return .white.opacity(0.92) }
@@ -230,9 +229,11 @@ struct MicStatusButton: View {
     let isMuted: Bool
     var compact = false
     let action: () -> Void
+    @Environment(MicrophoneMonitor.self) private var microphone
     @State private var hovering = false
 
     var body: some View {
+        let devices = microphone.deviceNames.joined(separator: "、")
         Button(action: action) {
             Image(systemName: isMuted ? "mic.slash.fill" : "mic.fill")
                 .font(.system(size: compact ? 10 : 12, weight: .semibold))
@@ -246,8 +247,11 @@ struct MicStatusButton: View {
         }
         .buttonStyle(PressScaleStyle())
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.14), value: hovering)
-        .help(isMuted ? tr("点击取消静音麦克风", "Click to unmute microphone") : tr("点击静音麦克风", "Click to mute microphone"))
+        .animation(IslandMotion.highlight, value: hovering)
+        .help(devices.isEmpty
+            ? (isMuted ? tr("点击取消静音麦克风", "Click to unmute microphone") : tr("点击静音麦克风", "Click to mute microphone"))
+            : (isMuted ? tr("已静音：\(devices)。点击取消静音", "Muted: \(devices). Click to unmute")
+                       : tr("正在使用：\(devices)。点击全部静音", "In use: \(devices). Click to mute all")))
         .accessibilityLabel(isMuted ? tr("麦克风已静音", "Microphone muted") : tr("麦克风开启中", "Microphone active"))
     }
 }
@@ -318,8 +322,8 @@ struct LevelIcon: View {
 
     var body: some View {
         icon
-            .font(.system(size: 13.5, weight: .semibold))
-            .foregroundStyle(hud.isSilent ? .white.opacity(0.45) : .white.opacity(0.92))
+            .font(.island(.headline, weight: .semibold))
+            .foregroundStyle(.ink(hud.isSilent ? .quaternary : .primary))
             .contentTransition(.symbolEffect(.replace))
             .frame(width: 20)
     }
@@ -338,12 +342,16 @@ struct LevelIcon: View {
     }
 }
 
-/// Clean, restrained macOS-native level bar with subtle hover thickening and elastic rubber-band
-/// feedback when dragged past 0% or 100%. Defaults to crisp monochrome white (no neon outer bloom).
+/// Level bar that thickens on hover and stretches elastically when dragged past 0% or 100%.
+/// Plain white by default; semantic colors are opt-in.
 struct LevelBar: View {
     let hud: LevelHUD
+    /// Thickness at rest; hovering or dragging adds 2pt.
+    var restingThickness: CGFloat = 5
     var onChange: ((Double) -> Void)?
     var onOverdrag: ((CGFloat) -> Void)?
+    /// True when a drag starts, false when it ends.
+    var onEditingChanged: ((Bool) -> Void)?
 
     @AppStorage(Pref.hudColorful) private var colorful = false
     @State private var hovering = false
@@ -367,7 +375,7 @@ struct LevelBar: View {
 
     var body: some View {
         let value = hud.isSilent ? 0 : hud.value
-        let thickness: CGFloat = hovering || dragging ? 7 : 5
+        let thickness: CGFloat = hovering || dragging ? restingThickness + 2 : restingThickness
         let color = Self.color(at: value, in: stops)
         let stretch = abs(overdrag)
         GeometryReader { proxy in
@@ -386,6 +394,7 @@ struct LevelBar: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { drag in
+                        if !dragging { onEditingChanged?(true) }
                         dragging = true
                         let raw = drag.location.x / max(width, 1)
                         let clamped = min(max(raw, 0), 1)
@@ -405,8 +414,9 @@ struct LevelBar: View {
                     }
                     .onEnded { _ in
                         dragging = false
+                        onEditingChanged?(false)
                         if overdrag != 0 {
-                            withAnimation(.interpolatingSpring(mass: 0.7, stiffness: 440, damping: 24)) { overdrag = 0 }
+                            withAnimation(IslandMotion.stretch) { overdrag = 0 }
                             onOverdrag?(0)
                         }
                     }
@@ -414,8 +424,8 @@ struct LevelBar: View {
         }
         .frame(height: 22)
         .onHover { hovering = $0 }
-        .animation(dragging ? .interactiveSpring(duration: 0.10) : .interpolatingSpring(mass: 0.7, stiffness: 420, damping: 32), value: value)
-        .animation(.interpolatingSpring(mass: 0.65, stiffness: 440, damping: 28), value: thickness)
+        .animation(dragging ? IslandMotion.tracking : IslandMotion.hover, value: value)
+        .animation(IslandMotion.hover, value: thickness)
         .accessibilityElement()
         .accessibilityValue("\(Int((value * 100).rounded()))%")
         .accessibilityAdjustableAction { direction in
@@ -487,7 +497,7 @@ struct BatteryGlyph: View {
             }
         }
         .onAppear {
-            withAnimation(.interpolatingSpring(mass: 0.9, stiffness: 300, damping: 30)) { shown = true }
+            withAnimation(IslandMotion.settle) { shown = true }
         }
         .accessibilityElement()
         .accessibilityLabel(tr("电量 \(level)%", "Battery \(level)%"))
@@ -511,7 +521,7 @@ struct BatteryRing: View {
         }
         .frame(width: size, height: size)
         .onAppear {
-            withAnimation(.interpolatingSpring(mass: 0.9, stiffness: 280, damping: 28).delay(0.05)) { shown = true }
+            withAnimation(IslandMotion.settle.delay(0.05)) { shown = true }
         }
     }
 }
@@ -548,7 +558,7 @@ struct IslandButton: View {
         .buttonStyle(PressScaleStyle())
         .foregroundStyle(.white.opacity(hovering ? 1 : 0.90))
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.14), value: hovering)
+        .animation(IslandMotion.highlight, value: hovering)
         .accessibilityLabel(label)
     }
 }
@@ -557,6 +567,6 @@ struct PressScaleStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.88 : 1)
-            .animation(.interpolatingSpring(mass: 0.6, stiffness: 480, damping: 24), value: configuration.isPressed)
+            .animation(IslandMotion.press, value: configuration.isPressed)
     }
 }

@@ -31,7 +31,7 @@ final class Updater {
     private(set) var lastChecked: Date?
 
     var checksAutomatically: Bool {
-        didSet { UserDefaults.standard.set(checksAutomatically, forKey: Keys.autoCheck) }
+        didSet { UserDefaults.standard.set(checksAutomatically, forKey: Pref.checksForUpdates) }
     }
 
     let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
@@ -42,18 +42,10 @@ final class Updater {
     }
 
     @ObservationIgnored var onUpdateFound: ((AppRelease) -> Void)?
-    /// True once Ledge hands off to the relaunch script to install an update.
-    @ObservationIgnored private(set) var isRelaunching = false
     @ObservationIgnored private var scheduleTask: Task<Void, Never>?
 
-    private enum Keys {
-        static let autoCheck = "checksForUpdatesAutomatically"
-        /// Points the updater at another feed (same JSON shape as GitHub's) for testing.
-        static let feedOverride = "updateFeedURL"
-    }
-
     private init() {
-        checksAutomatically = UserDefaults.standard.object(forKey: Keys.autoCheck) as? Bool ?? true
+        checksAutomatically = UserDefaults.standard.object(forKey: Pref.checksForUpdates) as? Bool ?? true
     }
 
     /// Checks shortly after launch, then once a day.
@@ -107,7 +99,6 @@ final class Updater {
                 throw UpdateError.notWritable(destination.deletingLastPathComponent().path)
             }
             try Self.launchInstaller(newApp: newApp, destination: destination, work: work)
-            isRelaunching = true
             NSApp.terminate(nil)
         } catch {
             try? FileManager.default.removeItem(at: work)
@@ -122,7 +113,7 @@ final class Updater {
     // MARK: - Feed
 
     private var feedURL: URL {
-        if let override = UserDefaults.standard.string(forKey: Keys.feedOverride), let url = URL(string: override) {
+        if let override = UserDefaults.standard.string(forKey: Pref.updateFeedURL), let url = URL(string: override) {
             return url
         }
         let repository = Bundle.main.object(forInfoDictionaryKey: "LedgeUpdateRepository") as? String ?? "fancyecho/Ledge"

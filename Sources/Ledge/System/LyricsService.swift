@@ -154,7 +154,8 @@ final class LyricsService {
 
     private nonisolated static func requestJSON<T: Decodable>(_ url: URL) async -> T? {
         var req = URLRequest(url: url, timeoutInterval: 8)
-        req.setValue("Ledge/1.0 (https://github.com/fancyecho/Ledge)", forHTTPHeaderField: "User-Agent")
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+        req.setValue("Ledge/\(version) (https://github.com/fancyecho/Ledge)", forHTTPHeaderField: "User-Agent")
         guard let (data, response) = try? await URLSession.shared.data(for: req),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             return nil

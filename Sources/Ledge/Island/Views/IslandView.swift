@@ -56,9 +56,9 @@ private struct IslandShape: View {
     }
 }
 
-/// Zero-destruction persistent host with ONE single pixel-locked Hero Artwork layer.
-/// Because only a single `ArtworkView` ever exists across compact wings, track banner, and
-/// expanded player (with exact interpolated geometry), there is zero ghosting and zero misalignment.
+/// Keeps every layer alive across states and draws the artwork exactly once.
+/// A single `ArtworkView` moves between the compact wing, the track banner and the expanded
+/// player (with interpolated geometry), so two copies can never cross-fade into a double image.
 private struct IslandContent: View {
     let layout: IslandLayout
     @Environment(IslandModel.self) private var model
@@ -110,7 +110,7 @@ private struct IslandContent: View {
                     .transition(.islandReveal)
             }
 
-            // Layer 4: Single Persistent Hero Artwork — smoothly glides & scales with 0 ghosting!
+            // Layer 4: the one artwork, moving between the slots above so it never appears twice.
             if let hero {
                 HeroArtworkLayer(metrics: hero)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -137,7 +137,7 @@ private struct IslandContent: View {
         let compactInset: CGFloat = 10
         let compactY = (notchH - compactSize) / 2
 
-        // Expanded WidePlayer slot (56×56, r=12) — mathematically locked to WidePlayer's top-leading!
+        // Expanded WidePlayer slot (56×56, r=12); must match WidePlayer's top-leading slot exactly.
         let playerSize: CGFloat = 56
         let playerRadius: CGFloat = 12
         let playerInset: CGFloat = 18
@@ -156,7 +156,7 @@ private struct IslandContent: View {
         }
 
         if showInLive && showInPlayer {
-            // Pure continuous hero glide between compact wing and expanded player!
+            // Glide between the compact wing and the expanded player, following expansion progress.
             let t = expandT
             return HeroArtworkMetrics(
                 x: layout.shoulder + compactInset + (playerInset - compactInset) * t,
@@ -243,7 +243,7 @@ private struct LockGlyph: View {
 
     var body: some View {
         Image(systemName: isOpen ? "lock.open.fill" : "lock.fill")
-            .font(.system(size: 13, weight: .semibold))
+            .font(.island(.headline, weight: .semibold))
             .foregroundStyle(isOpen ? Color.green : .white)
             .contentTransition(.symbolEffect(.replace))
             .symbolEffect(.bounce, value: isOpen)
@@ -339,8 +339,8 @@ nonisolated struct NotchShape: InsettableShape {
     }
 }
 
-/// Alcove-style liquid-ink reveal: zero delay, tight 3.2pt optical micro-blur + subtle scale
-/// synced to high-stiffness spring physics so content coalesces organically out of black glass.
+/// Content reveal: a short 3.2pt blur and slight scale with a stiff spring, so content resolves
+/// out of the black instead of fading in flat. No delay, so fast interruptions never flash.
 private struct IslandReveal: ViewModifier {
     let isActive: Bool
 
@@ -356,9 +356,9 @@ extension AnyTransition {
     static var islandReveal: AnyTransition {
         .asymmetric(
             insertion: .modifier(active: IslandReveal(isActive: true), identity: IslandReveal(isActive: false))
-                .animation(.interpolatingSpring(mass: 0.8, stiffness: 380, damping: 30)),
+                .animation(IslandMotion.open),
             removal: .modifier(active: IslandReveal(isActive: true), identity: IslandReveal(isActive: false))
-                .animation(.easeOut(duration: 0.12))
+                .animation(IslandMotion.exit)
         )
     }
 }
@@ -448,8 +448,8 @@ private struct LiveActivityView: View {
         case .equalizer:
             EqualizerBars(isPlaying: media.isPlaying, tint: media.accent ?? .white, maxHeight: 17)
         case .mic(let muted):
-            Text(muted ? tr("静音", "Muted") : tr("麦开", "Live"))
-                .font(.system(size: 10.5, weight: .semibold))
+            Text(muted ? tr("静音", "Muted") : tr("开麦", "Mic on"))
+                .font(.island(.footnote, weight: .semibold))
                 .foregroundStyle(muted ? Color.red.opacity(0.88) : Color.orange.opacity(0.92))
                 .fixedSize()
         case nil:
@@ -469,8 +469,8 @@ struct CompactLyricLine: View {
             ZStack {
                 if let current {
                     Text(current.text)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.82))
+                        .font(.island(.footnote, weight: .medium))
+                        .foregroundStyle(.ink(.secondary))
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .id(current.time)
@@ -481,7 +481,7 @@ struct CompactLyricLine: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .animation(.interpolatingSpring(mass: 0.7, stiffness: 320, damping: 28), value: current?.time)
+            .animation(IslandMotion.open, value: current?.time)
         }
         .allowsHitTesting(false)
     }

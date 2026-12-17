@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -265,5 +266,207 @@ struct AirDropAndTrayTests {
         #expect(store.items.count == TrayStore.maxItems)
         store.clearAll()
         #expect(store.isEmpty)
+    }
+}
+
+struct BannerQueueTests {
+    private let lowBattery = IslandBanner.power(.low)
+    private let charging = IslandBanner.power(.pluggedIn)
+    private let volume = IslandBanner.level(LevelHUD(kind: .volume, value: 0.5))
+
+    @Test func urgentBannersShowAtOnceAndMinorOnesWait() {
+        let queue = BannerQueue()
+        #expect(queue.decide(incoming: .track, current: nil) == .show)
+        #expect(queue.decide(incoming: volume, current: lowBattery) == .show)
+        #expect(queue.decide(incoming: .track, current: lowBattery) == .wait)
+        #expect(queue.decide(incoming: .route(.speakers), current: charging) == .wait)
+        #expect(queue.decide(incoming: lowBattery, current: .track) == .show)
+    }
+
+    @Test func sameKindUpdatesInPlace() {
+        let queue = BannerQueue()
+        #expect(queue.decide(incoming: volume, current: .level(LevelHUD(kind: .volume, value: 0.2))) == .update)
+        #expect(queue.decide(incoming: charging, current: lowBattery) == .update)
+    }
+
+    @Test func mostImportantFreshBannerComesNextAndStaleOnesAreDropped() {
+        var queue = BannerQueue()
+        queue.enqueue(.track, seconds: 3, at: 0)
+        queue.enqueue(.device(BluetoothDevice(id: "a", name: "AirPods", symbol: "airpods", battery: BluetoothBattery(single: 80)), connected: true), seconds: 3, at: 0)
+        queue.enqueue(.update(version: "1.1"), seconds: 6, at: 0)
+        let first = queue.next(at: 1)
+        #expect(first?.banner.kind == .device)
+        // The track change is five seconds old by now: no longer news.
+        let second = queue.next(at: 5)
+        #expect(second?.banner.kind == .update)
+        let none = queue.next(at: 5)
+        #expect(none == nil)
+    }
+
+    @Test func aNewerBannerOfTheSameKindReplacesTheQueuedOne() {
+        var queue = BannerQueue()
+        queue.enqueue(.tray(count: 1), seconds: 2, at: 0)
+        queue.enqueue(.tray(count: 3), seconds: 2, at: 0.5)
+        #expect(queue.waiting.count == 1)
+        let next = queue.next(at: 1)
+        #expect(next?.banner == .tray(count: 3))
+    }
+
+    @Test func onlyImportantBannersResumeAfterBeingDisplaced() {
+        #expect(BannerQueue.shouldResume(lowBattery, remaining: 2))
+        #expect(!BannerQueue.shouldResume(lowBattery, remaining: 0.3))
+        #expect(!BannerQueue.shouldResume(.track, remaining: 2))
+        #expect(!BannerQueue.shouldResume(volume, remaining: 2))
+    }
+}
+
+struct SwipeGestureTests {
+    @Test func commitsToAnAxisAfterTheSlop() {
+        var swipe = SwipeGesture(startedExpanded: false)
+        let settledEarly = swipe.add(dx: 1, dy: 2)
+        #expect(!settledEarly)
+        #expect(swipe.axis == .undecided)
+        let settled = swipe.add(dx: 1, dy: 6)
+        #expect(settled)
+        #expect(swipe.axis == .vertical)
+
+        var sideways = SwipeGesture(startedExpanded: false)
+        sideways.add(dx: -8, dy: 2)
+        #expect(sideways.axis == .horizontal)
+    }
+
+    @Test func pullingDownOpensPastTheThresholdAndRubberBandsBeyond() {
+        var swipe = SwipeGesture(startedExpanded: false)
+        swipe.add(dx: 0, dy: 20)
+        #expect(!swipe.endsOpen(cancelled: false) || swipe.releaseVelocity > SwipeGesture.flickVelocity)
+        swipe.add(dx: 0, dy: 14)
+        #expect(swipe.expandProgress == 0.5)
+        #expect(swipe.crossesThreshold)
+        swipe.add(dx: 0, dy: 200)
+        #expect(swipe.expandProgress > 1 && swipe.expandProgress < 1.12)
+        #expect(swipe.endsOpen(cancelled: false))
+        #expect(!swipe.endsOpen(cancelled: true))
+    }
+
+    @Test func aQuickFlickDecidesOnItsOwn() {
+        var swipe = SwipeGesture(startedExpanded: true)
+        swipe.add(dx: 0, dy: -4)
+        swipe.add(dx: 0, dy: -24)
+        #expect(swipe.expandProgress > 0.58)
+        #expect(!swipe.endsOpen(cancelled: false))
+    }
+
+    @Test func sidewaysSkipArmsAndStaysBounded() {
+        var swipe = SwipeGesture(startedExpanded: false)
+        swipe.add(dx: -30, dy: 0)
+        #expect(!swipe.isSkipArmed)
+        swipe.add(dx: -20, dy: 0)
+        #expect(swipe.isSkipArmed && swipe.skipProgress < 0)
+        swipe.add(dx: -500, dy: 0)
+        #expect(swipe.skipProgress > -1.18)
+    }
+}
+
+@MainActor
+struct TrayPersistenceTests {
+    private func temporaryDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ledge-tray-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func image() -> NSImage {
+        let image = NSImage(size: NSSize(width: 4, height: 4))
+        image.lockFocus()
+        NSColor.red.setFill()
+        NSRect(x: 0, y: 0, width: 4, height: 4).fill()
+        image.unlockFocus()
+        return image
+    }
+
+    @Test func survivesARestartAndDropsFilesThatAreGone() throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("note.txt")
+        try Data("hi".utf8).write(to: file)
+
+        let store = TrayStore(directory: dir)
+        store.stash(ShareParcel(kind: .link, items: [URL(string: "https://apple.com")!]))
+        store.stash(ShareParcel(kind: .files, items: [file], fileURLs: [file]))
+        store.stash(ShareParcel(kind: .image, items: [image()]))
+        #expect(store.items.count == 3)
+
+        let reopened = TrayStore(directory: dir)
+        #expect(reopened.items.map(\.title) == store.items.map(\.title))
+        let savedImage = try #require(reopened.items.first { $0.kind == .image })
+        #expect(FileManager.default.fileExists(atPath: savedImage.url.path))
+
+        try FileManager.default.removeItem(at: file)
+        #expect(TrayStore(directory: dir).items.count == 2)
+    }
+
+    @Test func clearCanBeUndoneAndOnlyClearAllDeletesImages() throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = TrayStore(directory: dir)
+        store.stash(ShareParcel(kind: .image, items: [image()]))
+        let saved = try #require(store.items.first).url
+
+        store.clearWithUndo()
+        #expect(store.isEmpty && store.showsShelf)
+        #expect(FileManager.default.fileExists(atPath: saved.path))
+        store.undoClear()
+        #expect(store.items.count == 1 && store.recentlyCleared == nil)
+
+        store.clearAll()
+        #expect(!store.showsShelf)
+        #expect(!FileManager.default.fileExists(atPath: saved.path))
+    }
+
+    @Test func imagesLeftFromAnInterruptedClearAreCleanedUp() throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = TrayStore(directory: dir)
+        store.stash(ShareParcel(kind: .image, items: [image()]))
+        let saved = try #require(store.items.first).url
+        store.clearWithUndo()
+        // Quit inside the undo window: the next launch finds the image unreferenced.
+        _ = TrayStore(directory: dir)
+        #expect(!FileManager.default.fileExists(atPath: saved.path))
+    }
+}
+
+struct SmallRulesTests {
+    @Test func optionOnlyShortcutsAreFlagged() {
+        #expect(HotKeyCombo.islandLegacy.takesOverTyping)
+        #expect(!HotKeyCombo.islandStandard.takesOverTyping)
+        #expect(HotKeyCombo(keyCode: UInt32(kVK_ANSI_C), modifiers: UInt32(optionKey | shiftKey)).takesOverTyping)
+        #expect(!HotKeyCombo(keyCode: UInt32(kVK_F5), modifiers: UInt32(optionKey)).takesOverTyping)
+        #expect(!HotKeyCombo(keyCode: UInt32(kVK_ANSI_C), modifiers: UInt32(cmdKey | optionKey)).takesOverTyping)
+    }
+
+    /// WCAG relative-luminance contrast of white at `opacity` over black.
+    private func contrastOnBlack(_ opacity: Double) -> Double {
+        let channel = opacity <= 0.04045 ? opacity / 12.92 : pow((opacity + 0.055) / 1.055, 2.4)
+        return (channel + 0.05) / 0.05
+    }
+
+    @Test func everyTextLevelClearsAA() {
+        for level in [Ink.Level.primary, .secondary, .tertiary, .quaternary] {
+            for increased in [false, true] {
+                #expect(contrastOnBlack(Ink(level: level).opacity(increasedContrast: increased)) >= 4.5)
+            }
+        }
+    }
+
+    @Test func versionsCompareNumerically() {
+        #expect(Updater.isVersion("1.10.0", newerThan: "1.9.3"))
+        #expect(Updater.isVersion("1.0.1", newerThan: "1.0"))
+        #expect(!Updater.isVersion("1.0", newerThan: "1.0.0"))
+    }
+
+    @Test func releaseNotesLoseTheirMarkdownMarkers() {
+        let text = String(ReleaseNotes.attributed("## Highlights\n- **Fast** start\nPlain").characters)
+        #expect(text == "Highlights\n•  Fast start\nPlain")
     }
 }

@@ -15,15 +15,29 @@
 Sources/Ledge
 ├─ App/        LedgeApp（菜单栏）· AppDelegate · AppSettings · Preferences · HotKey · DebugHooks
 ├─ Island/     IslandController（状态机 / 速度门控悬停 / 连续双指手势 / 边界弹性）
+│              BannerQueue（横幅优先级与排队）· SwipeGesture（双指手势判定，纯计算）
 │              IslandModel（布局插值 / PointerVelocity）· IslandPanel（NSPanel + 分级 Haptics）
-│              NotchSpace（SkyLight 私有顶层空间）· AirDrop · TrayStore
-│              Views/（IslandView + HeroArtworkLayer / ExpandedIslandView / BannerViews / AirDropViews / IslandComponents）
+│              NotchSpace（SkyLight 私有顶层空间）· AirDrop · TrayStore（持久化暂存区 + 清空撤销）
+│              Views/（IslandView + HeroArtworkLayer / ExpandedIslandView / BannerViews / AirDropViews /
+│                      IslandComponents / IslandStyle）
 ├─ System/     SystemVolume · DisplayBrightness · KeyboardBacklight · MediaKeyTap
 │              NowPlayingService · BluetoothMonitor · PowerMonitor
 │              MicrophoneMonitor（真实物理麦克风监听 + 全局硬静音）
 │              AudioSpectrumTap（CoreAudio Global Process Tap + 1024 点 AGC FFT）
 │              LyricsService（LRCLIB LRC 解析与缓存）· FullScreenMonitor（全屏视频自动避让）
 ├─ Services/   Updater（GitHub Releases Ed25519 签名校验自动更新）
-└─ Views/      SettingsView（通用 / 灵动岛 / 帮助）· HostingContainer
+└─ Views/      SettingsView（通用 / 灵动岛 / 帮助）· OnboardingView（首次启动引导）
+               Permissions（权限状态与入口）· HostingContainer
 Sources/LedgeMediaHelper   加载于 /usr/bin/perl 的 MediaRemote 桥接动态库
 ```
+
+## 3. 设计系统
+
+岛内视图只从 `Island/Views/IslandStyle.swift` 取值，不再各写各的数字：
+
+- **字号**：`IslandType` 四级（caption 10 / footnote 11 / body 12.5 / headline 13.5），层级主要靠字重区分。SF Symbol 图标尺寸属于图形决策，可以另取。
+- **文字强调**：`.ink(.primary / .secondary / .tertiary / .quaternary)`。最低一级在黑底上也有 4.5:1 以上的对比度；系统开启「增强对比度」时，后三级会各提一档。
+- **动效**：`IslandMotion` 的命名预设（open / close / hover / stretch / kick / press / settle / swap / highlight / tracking / meter / ambient / exit / release）。「减弱动态效果」只在这一处统一处理。
+- **横幅**：由 `BannerQueue` 决定先后。用户刚触发的操作和低电量会立即显示；其余横幅排队，过时自动丢弃；被打断的重要横幅会补回剩余时长。
+
+视觉改动可以离屏渲染成 PNG 检查：`LEDGE_SNAP_DIR=/tmp/ledge-snaps swift test --filter SnapshotRenders`。

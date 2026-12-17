@@ -26,10 +26,32 @@ struct NotchGeometry: Equatable {
         }
     }
 
-    /// The built-in display while it has a notch (and the lid is open), otherwise the menu bar screen.
-    static func preferredScreen() -> NSScreen? {
-        NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.screens.first
+    /// The screen the island belongs on for the chosen display setting.
+    static func preferredScreen(for display: IslandDisplay = .automatic) -> NSScreen? {
+        switch display {
+        case .automatic:
+            // The built-in display while it has a notch (and the lid is open), otherwise the menu bar screen.
+            NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.screens.first
+        case .main:
+            NSScreen.screens.first
+        case .pointer:
+            screen(containing: NSEvent.mouseLocation) ?? NSScreen.screens.first
+        }
     }
+
+    static func screen(containing point: NSPoint) -> NSScreen? {
+        NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) }
+    }
+}
+
+/// Which screen the island lives on (Settings › Island).
+enum IslandDisplay: String, CaseIterable {
+    /// The notched built-in screen when there is one, else the menu bar screen.
+    case automatic
+    /// The screen with the menu bar.
+    case main
+    /// Whichever screen the pointer is on, following it from screen to screen.
+    case pointer
 }
 
 /// Where something to send by AirDrop comes from, besides a drag.
@@ -70,9 +92,13 @@ enum IslandBanner: Equatable {
     case airDrop(AirDropStatus)
     case tray(count: Int)
     case mic(muted: Bool)
+    /// A newer Ledge is out.
+    case update(version: String)
+    /// Accessibility was granted before but isn't now, typically right after an update.
+    case accessibilityLost
 
     enum Kind: Equatable {
-        case level, device, power, route, track, airDrop, tray, mic
+        case level, device, power, route, track, airDrop, tray, mic, update, accessibilityLost
     }
 
     /// Banners of the same kind update in place instead of closing and reopening.
@@ -86,6 +112,8 @@ enum IslandBanner: Equatable {
         case .airDrop: .airDrop
         case .tray: .tray
         case .mic: .mic
+        case .update: .update
+        case .accessibilityLost: .accessibilityLost
         }
     }
 
@@ -101,7 +129,7 @@ enum IslandBanner: Equatable {
     var dropsDown: Bool {
         switch kind {
         case .track: true
-        case .level, .device, .power, .route, .airDrop, .tray, .mic: false
+        case .level, .device, .power, .route, .airDrop, .tray, .mic, .update, .accessibilityLost: false
         }
     }
 }
@@ -266,6 +294,9 @@ final class IslandModel {
     var gestureExpand: CGFloat?
     /// Rubber-band stretch (in pt) when hitting 0% / 100% bounds on volume or brightness.
     var edgeStretch: CGFloat = 0
+
+    /// The player's own volume bar is in use (or just was): its changes needn't echo as a HUD.
+    @ObservationIgnored var playerVolumeQuietUntil = Date.distantPast
 
     @ObservationIgnored var expandHandler: (() -> Void)?
     @ObservationIgnored var levelHandler: ((LevelKind, Double) -> Void)?

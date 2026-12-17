@@ -99,11 +99,9 @@ final class AudioSpectrumTap {
                 }
                 if self.isReceivingRealAudio {
                     let age = ProcessInfo.processInfo.systemUptime - snap.lastCallbackAt
-                    if age > 0.14 {
-                        self.bands = self.bands.map { $0 < 0.02 ? 0 : $0 * 0.72 }
-                    } else {
-                        self.bands = snap.bands
-                    }
+                    let next = age > 0.14 ? self.bands.map { $0 < 0.02 ? 0 : $0 * 0.72 } : snap.bands
+                    // Every assignment redraws every waveform; silence would otherwise do so 60 times a second.
+                    if next != self.bands { self.bands = next }
                 }
             }
         }

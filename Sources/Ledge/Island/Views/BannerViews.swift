@@ -34,6 +34,8 @@ struct BannerView: View {
         case .airDrop(let status): AirDropWings(status: status)
         case .tray(let count): TrayWings(count: count)
         case .mic(let muted): MicWings(muted: muted)
+        case .update(let version): UpdateWings(version: version)
+        case .accessibilityLost: AccessibilityLostWings()
         case .track: EmptyView()
         }
     }
@@ -42,7 +44,7 @@ struct BannerView: View {
     private var dropContent: some View {
         switch banner {
         case .track: TrackBanner(reservesHeroArtwork: reservesHeroArtwork)
-        case .level, .device, .power, .route, .airDrop, .tray, .mic: EmptyView()
+        case .level, .device, .power, .route, .airDrop, .tray, .mic, .update, .accessibilityLost: EmptyView()
         }
     }
 }
@@ -59,8 +61,8 @@ struct LevelWings: View {
             HStack(spacing: 6) {
                 LevelIcon(hud: hud)
                 Text(label)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.90))
+                    .font(.island(.body, weight: .semibold))
+                    .foregroundStyle(.ink(.primary))
                     .lineLimit(1)
             }
         } trailing: {
@@ -73,10 +75,10 @@ struct LevelWings: View {
                 .frame(width: showsValue ? 52 : 76)
                 if showsValue {
                     Text(hud.isSilent ? "0" : "\(Int((hud.value * 100).rounded()))")
-                        .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.75))
+                        .font(.island(.footnote, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.ink(.secondary))
                         .contentTransition(.numericText(value: hud.value))
-                        .animation(.snappy(duration: 0.2), value: hud.value)
+                        .animation(IslandMotion.swap, value: hud.value)
                         .frame(width: 22, alignment: .trailing)
                 }
             }
@@ -99,24 +101,101 @@ struct LevelWings: View {
 
 private struct MicWings: View {
     let muted: Bool
+    @Environment(MicrophoneMonitor.self) private var microphone
+
+    var body: some View {
+        let count = microphone.deviceNames.count
+        WingsLayout(inset: 14) {
+            HStack(spacing: 6) {
+                Image(systemName: muted ? "mic.slash.fill" : "mic.fill")
+                    .font(.island(.headline, weight: .semibold))
+                    .foregroundStyle(muted ? Color.red : Color.orange)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 18)
+                // Name a headset outright, so it's clear which microphone just went quiet.
+                Text(microphone.externalDeviceName.map(DeviceSymbol.shortName) ?? tr("麦克风", "Microphone"))
+                    .font(.island(.body, weight: .semibold))
+                    .foregroundStyle(.ink(.primary))
+                    .lineLimit(1)
+            }
+            .help(microphone.deviceNames.joined(separator: "\n"))
+        } trailing: {
+            Text(muted
+                ? (count > 1 ? tr("\(count) 个已静音", "\(count) muted") : tr("已静音", "Muted"))
+                : tr("已开启", "Live"))
+                .font(.island(.body, weight: .semibold))
+                .foregroundStyle(muted ? Color.red.opacity(0.9) : Color.orange)
+        }
+    }
+}
+
+/// Announces a new version once; "View" opens it in Settings, with its notes.
+private struct UpdateWings: View {
+    let version: String
+    @Environment(IslandModel.self) private var model
 
     var body: some View {
         WingsLayout(inset: 14) {
             HStack(spacing: 6) {
-                Image(systemName: muted ? "mic.slash.fill" : "mic.fill")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(muted ? Color.red : Color.orange)
-                    .contentTransition(.symbolEffect(.replace))
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.island(.headline, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
                     .frame(width: 18)
-                Text(tr("麦克风", "Microphone"))
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.92))
+                Text("v\(version)")
+                    .font(.island(.body, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.ink(.primary))
+                    .fixedSize()
+            }
+            .help(tr("Ledge \(version) 已发布", "Ledge \(version) is available"))
+        } trailing: {
+            Button {
+                Haptics.soft()
+                model.settingsHandler?(.general)
+            } label: {
+                Text(tr("查看", "View"))
+                    .font(.island(.footnote, weight: .semibold))
+                    .foregroundStyle(.ink(.primary))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.white.opacity(0.14)))
+                    .contentShape(.capsule)
+            }
+            .buttonStyle(PressScaleStyle())
+        }
+    }
+}
+
+/// After an update macOS may forget Ledge's Accessibility access; the volume keys then stop
+/// reaching the island without any sign why.
+private struct AccessibilityLostWings: View {
+    var body: some View {
+        WingsLayout(inset: 14) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.island(.body, weight: .semibold))
+                    .foregroundStyle(.yellow)
+                    .frame(width: 18)
+                Text(tr("需重新授权", "Re-allow access"))
+                    .font(.island(.body, weight: .semibold))
+                    .foregroundStyle(.ink(.primary))
                     .lineLimit(1)
             }
+            .help(tr("更新后 macOS 收回了辅助功能权限，音量和亮度键暂时不经过灵动岛",
+                     "macOS dropped Accessibility access after the update, so the volume and brightness keys skip the island"))
         } trailing: {
-            Text(muted ? tr("已静音", "Muted") : tr("已开启", "Live"))
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(muted ? Color.red.opacity(0.9) : Color.orange)
+            Button {
+                Haptics.soft()
+                Permission.accessibility.openSettings()
+            } label: {
+                Text(tr("去授权", "Allow"))
+                    .font(.island(.footnote, weight: .semibold))
+                    .foregroundStyle(.ink(.primary))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.white.opacity(0.14)))
+                    .contentShape(.capsule)
+            }
+            .buttonStyle(PressScaleStyle())
         }
     }
 }
@@ -128,18 +207,18 @@ private struct TrayWings: View {
         WingsLayout(inset: 14) {
             HStack(spacing: 6) {
                 Image(systemName: "tray.and.arrow.down.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.9))
+                    .font(.island(.headline, weight: .semibold))
+                    .foregroundStyle(.ink(.primary))
                     .frame(width: 18)
                 Text(tr("暂存区", "Tray"))
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.92))
+                    .font(.island(.body, weight: .semibold))
+                    .foregroundStyle(.ink(.primary))
                     .lineLimit(1)
             }
         } trailing: {
             Text(count > 1 ? tr("已暂存 \(count) 项", "Stashed \(count)") : tr("已暂存", "Stashed"))
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.75))
+                .font(.island(.body, weight: .semibold))
+                .foregroundStyle(.ink(.secondary))
         }
     }
 }
@@ -155,11 +234,11 @@ private struct DeviceWings: View {
         WingsLayout(inset: 14) {
             HStack(spacing: 6) {
                 Image(systemName: device.symbol)
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.island(.headline, weight: .medium))
                     .symbolEffect(.bounce.down, value: appeared && connected)
                     .frame(minWidth: 18)
                 Text(DeviceSymbol.shortName(device.name))
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.island(.body, weight: .semibold))
                     .lineLimit(1)
             }
             .opacity(connected ? 0.92 : 0.50)
@@ -168,11 +247,11 @@ private struct DeviceWings: View {
             Group {
                 if !connected {
                     Text(tr("已断开", "Disconnected"))
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.48))
+                        .font(.island(.body, weight: .medium))
+                        .foregroundStyle(.ink(.quaternary))
                 } else if battery.isEmpty {
                     Text(tr("已连接", "Connected"))
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.island(.body, weight: .medium))
                         .foregroundStyle(.green)
                         .transition(.opacity)
                 } else {
@@ -180,7 +259,7 @@ private struct DeviceWings: View {
                         .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .trailing)))
                 }
             }
-            .animation(.smooth(duration: 0.28), value: battery.isEmpty)
+            .animation(IslandMotion.swap, value: battery.isEmpty)
         }
         .task {
             try? await Task.sleep(for: .milliseconds(130))
@@ -204,14 +283,14 @@ struct BatteryReadout: View {
             if let caseLevel = battery.caseLevel {
                 HStack(spacing: 3) {
                     Image(systemName: caseSymbol)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .font(.island(.footnote))
+                        .foregroundStyle(.ink(.tertiary))
                     Text("\(caseLevel)%")
                 }
             }
         }
-        .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
-        .foregroundStyle(.white.opacity(0.90))
+        .font(.island(.body, weight: .semibold, design: .rounded).monospacedDigit())
+        .foregroundStyle(.ink(.primary))
         .fixedSize()
     }
 }
@@ -231,14 +310,14 @@ private struct PowerWings: View {
                     Image(systemName: "leaf.fill").foregroundStyle(.yellow)
                 }
                 Text(title(battery))
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.92))
+                    .font(.island(.body, weight: .semibold))
+                    .foregroundStyle(.ink(.primary))
                     .lineLimit(1)
             }
         } trailing: {
             if let battery {
                 Text("\(battery.level)%")
-                    .font(.system(size: 12.5, weight: .semibold, design: .rounded).monospacedDigit())
+                    .font(.island(.body, weight: .semibold, design: .rounded).monospacedDigit())
                     .foregroundStyle(tint(battery))
             }
         }
@@ -268,18 +347,18 @@ private struct RouteWings: View {
         WingsLayout(inset: 14) {
             HStack(spacing: 6) {
                 icon
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.island(.headline, weight: .medium))
                     .frame(minWidth: 18)
                 Text(DeviceSymbol.shortName(route.name))
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.92))
+                    .font(.island(.body, weight: .semibold))
+                    .foregroundStyle(.ink(.primary))
                     .lineLimit(1)
             }
             .help(route.name)
         } trailing: {
             Text(tr("音频输出", "Output"))
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white.opacity(0.48))
+                .font(.island(.body, weight: .medium))
+                .foregroundStyle(.ink(.quaternary))
         }
         .task {
             try? await Task.sleep(for: .milliseconds(130))
@@ -314,11 +393,11 @@ private struct TrackBanner: View {
             }
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(media.track?.title ?? "")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.95))
+                    .font(.island(.headline, weight: .semibold))
+                    .foregroundStyle(.ink(.primary))
                 Text(media.track?.artist ?? "")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .font(.island(.footnote))
+                    .foregroundStyle(.ink(.tertiary))
             }
             .lineLimit(1)
             Spacer(minLength: 8)

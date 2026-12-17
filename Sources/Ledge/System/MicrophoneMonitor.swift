@@ -5,20 +5,39 @@ import Observation
 /// Observes real physical microphone usage (Zoom, Meet, Slack, WeChat calls, etc.) and provides
 /// one-click global hardware mute via CoreAudio. Explicitly ignores aggregate/virtual audio taps
 /// (including Ledge's own spectrum tap) so the mic indicator never false-triggers.
+///
+/// Mute covers every microphone that is in use, not just the default input: a call app set to a
+/// USB headset must go quiet too, or the island would show "muted" while the other side still hears.
 @Observable
 final class MicrophoneMonitor {
     private(set) var isActive = false
+    /// Every microphone in use is muted (or, with none in use, the default input is).
     private(set) var isMuted = false
-    private(set) var deviceName = ""
+    /// The microphones a mute applies to right now, by name.
+    private(set) var deviceNames: [String] = []
+    /// The one non-built-in microphone a mute applies to (a headset, say), worth naming on the island.
+    private(set) var externalDeviceName: String?
 
     @ObservationIgnored var onChange: (() -> Void)?
     @ObservationIgnored var onMuteToggled: ((Bool) -> Void)?
 
     @ObservationIgnored private var defaultInput = AudioObjectID(kAudioObjectUnknown)
     @ObservationIgnored private var watchedInputs: [AudioObjectID] = []
+    @ObservationIgnored private var activeInputs: [AudioObjectID] = []
     @ObservationIgnored private var systemListeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     @ObservationIgnored private var inputListeners: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
-    @ObservationIgnored private var gainBeforeMute: Float32 = 0.8
+
+    /// Devices Ledge itself muted (by UID), kept across launches so a mute never outlives Ledge unnoticed.
+    @ObservationIgnored private var mutedByLedge: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: Pref.micMutedByLedge) ?? []) }
+        set { UserDefaults.standard.set(Array(newValue), forKey: Pref.micMutedByLedge) }
+    }
+
+    /// Input gain to restore on devices without a mute switch, which Ledge silences by turning them down.
+    @ObservationIgnored private var gainsBeforeMute: [String: Double] {
+        get { UserDefaults.standard.dictionary(forKey: Pref.micGainsBeforeMute) as? [String: Double] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: Pref.micGainsBeforeMute) }
+    }
 
     func start() {
         guard systemListeners.isEmpty else { return }
@@ -29,9 +48,12 @@ final class MicrophoneMonitor {
             self?.rebuildInputListeners()
         }
         rebuildInputListeners()
+        // Ledge quit (or crashed) while it had a microphone muted and nothing is using one now.
+        releaseIdleMute()
     }
 
     func stop() {
+        releaseIdleMute()
         clearInputListeners()
         for (var address, block) in systemListeners {
             AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, block)
@@ -44,33 +66,63 @@ final class MicrophoneMonitor {
     }
 
     func setMuted(_ muted: Bool) {
-        guard defaultInput != kAudioObjectUnknown else { return }
-        var muteAddr = Self.address(kAudioDevicePropertyMute)
-        if Self.isSettable(defaultInput, &muteAddr) {
-            var value: UInt32 = muted ? 1 : 0
-            AudioObjectSetPropertyData(defaultInput, &muteAddr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value)
-        } else {
-            var volAddr = Self.address(kAudioDevicePropertyVolumeScalar)
-            if Self.isSettable(defaultInput, &volAddr) {
-                if muted {
-                    var current: Float32 = 0.8
-                    var size = UInt32(MemoryLayout<Float32>.size)
-                    if AudioObjectGetPropertyData(defaultInput, &volAddr, 0, nil, &size, &current) == noErr, current > 0.02 {
-                        gainBeforeMute = current
-                    }
-                    var zero: Float32 = 0
-                    AudioObjectSetPropertyData(defaultInput, &volAddr, 0, nil, UInt32(MemoryLayout<Float32>.size), &zero)
-                } else {
-                    var restore = max(gainBeforeMute, 0.5)
-                    AudioObjectSetPropertyData(defaultInput, &volAddr, 0, nil, UInt32(MemoryLayout<Float32>.size), &restore)
-                }
-            }
-        }
+        var targets = activeInputs
+        if defaultInput != kAudioObjectUnknown, !targets.contains(defaultInput) { targets.append(defaultInput) }
+        guard !targets.isEmpty else { return }
+        for device in targets { apply(muted, to: device) }
         let prevMuted = isMuted
         readState()
         if isMuted != prevMuted {
             onMuteToggled?(isMuted)
             onChange?()
+        }
+    }
+
+    /// Undoes Ledge's own mute while no app is using a microphone. During a call the mute stays:
+    /// suddenly going live would be worse than staying quiet.
+    private func releaseIdleMute() {
+        let owned = mutedByLedge
+        guard !owned.isEmpty else { return }
+        readState()
+        guard !isActive else { return }
+        var devices = Self.realMicrophoneDevices()
+        let current = Self.defaultInputDevice()
+        if current != kAudioObjectUnknown, !devices.contains(current) { devices.append(current) }
+        for device in devices where owned.contains(Self.string(kAudioDevicePropertyDeviceUID, of: device)) {
+            apply(false, to: device)
+        }
+        mutedByLedge = []
+        refresh()
+    }
+
+    private func apply(_ muted: Bool, to device: AudioObjectID) {
+        let uid = Self.string(kAudioDevicePropertyDeviceUID, of: device)
+        // Muted before Ledge touched it: that mute is the user's, and Ledge must never lift it.
+        let alreadyMuted = muted && Self.isMuted(device)
+        var muteAddr = Self.address(kAudioDevicePropertyMute)
+        var volAddr = Self.address(kAudioDevicePropertyVolumeScalar)
+        if Self.isSettable(device, &muteAddr) {
+            var value: UInt32 = muted ? 1 : 0
+            AudioObjectSetPropertyData(device, &muteAddr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value)
+        } else if Self.isSettable(device, &volAddr) {
+            var gains = gainsBeforeMute
+            var gain: Float32
+            if muted {
+                if let current = Self.gain(of: device), current > 0.02 { gains[uid] = Double(current) }
+                gain = 0
+            } else {
+                gain = Float32(gains.removeValue(forKey: uid) ?? 0.8)
+            }
+            gainsBeforeMute = gains
+            AudioObjectSetPropertyData(device, &volAddr, 0, nil, UInt32(MemoryLayout<Float32>.size), &gain)
+        } else {
+            return
+        }
+        guard !uid.isEmpty else { return }
+        if !muted {
+            mutedByLedge.remove(uid)
+        } else if !alreadyMuted {
+            mutedByLedge.insert(uid)
         }
     }
 
@@ -88,31 +140,24 @@ final class MicrophoneMonitor {
     private func rebuildInputListeners() {
         clearInputListeners()
         defaultInput = Self.defaultInputDevice()
-        deviceName = defaultInput != kAudioObjectUnknown ? Self.string(kAudioObjectPropertyName, of: defaultInput) : ""
         watchedInputs = Self.realMicrophoneDevices()
 
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
 
-        for id in watchedInputs {
-            var running = Self.address(kAudioDevicePropertyDeviceIsRunningSomewhere, scope: kAudioObjectPropertyScopeGlobal)
-            if AudioObjectHasProperty(id, &running) {
-                AudioObjectAddPropertyListenerBlock(id, &running, .main, block)
-                inputListeners.append((id, running, block))
-            }
-        }
-
-        if defaultInput != kAudioObjectUnknown {
-            var mute = Self.address(kAudioDevicePropertyMute)
-            if AudioObjectHasProperty(defaultInput, &mute) {
-                AudioObjectAddPropertyListenerBlock(defaultInput, &mute, .main, block)
-                inputListeners.append((defaultInput, mute, block))
-            }
-            var volume = Self.address(kAudioDevicePropertyVolumeScalar)
-            if AudioObjectHasProperty(defaultInput, &volume) {
-                AudioObjectAddPropertyListenerBlock(defaultInput, &volume, .main, block)
-                inputListeners.append((defaultInput, volume, block))
+        var devices = watchedInputs
+        if defaultInput != kAudioObjectUnknown, !devices.contains(defaultInput) { devices.append(defaultInput) }
+        for id in devices {
+            for address in [
+                Self.address(kAudioDevicePropertyDeviceIsRunningSomewhere, scope: kAudioObjectPropertyScopeGlobal),
+                Self.address(kAudioDevicePropertyMute),
+                Self.address(kAudioDevicePropertyVolumeScalar),
+            ] {
+                var address = address
+                guard AudioObjectHasProperty(id, &address) else { continue }
+                AudioObjectAddPropertyListenerBlock(id, &address, .main, block)
+                inputListeners.append((id, address, block))
             }
         }
 
@@ -135,41 +180,14 @@ final class MicrophoneMonitor {
     }
 
     private func readState() {
-        var active = false
-        for id in watchedInputs {
-            var running: UInt32 = 0
-            var size = UInt32(MemoryLayout<UInt32>.size)
-            var addr = Self.address(kAudioDevicePropertyDeviceIsRunningSomewhere, scope: kAudioObjectPropertyScopeGlobal)
-            if AudioObjectHasProperty(id, &addr),
-               AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &running) == noErr,
-               running != 0 {
-                active = true
-                break
-            }
-        }
-        isActive = active
-
-        guard defaultInput != kAudioObjectUnknown else {
-            isMuted = false
-            return
-        }
-        var muted: UInt32 = 0
-        var size = UInt32(MemoryLayout<UInt32>.size)
-        var muteAddr = Self.address(kAudioDevicePropertyMute)
-        if AudioObjectHasProperty(defaultInput, &muteAddr),
-           AudioObjectGetPropertyData(defaultInput, &muteAddr, 0, nil, &size, &muted) == noErr {
-            isMuted = muted != 0
-            return
-        }
-        var vol: Float32 = 1
-        var volSize = UInt32(MemoryLayout<Float32>.size)
-        var volAddr = Self.address(kAudioDevicePropertyVolumeScalar)
-        if AudioObjectHasProperty(defaultInput, &volAddr),
-           AudioObjectGetPropertyData(defaultInput, &volAddr, 0, nil, &volSize, &vol) == noErr {
-            isMuted = vol < 0.005
-        } else {
-            isMuted = false
-        }
+        activeInputs = watchedInputs.filter(Self.isRunning)
+        isActive = !activeInputs.isEmpty
+        let targets = isActive ? activeInputs : (defaultInput != kAudioObjectUnknown ? [defaultInput] : [])
+        isMuted = !targets.isEmpty && targets.allSatisfy(Self.isMuted)
+        let names = targets.map { Self.string(kAudioObjectPropertyName, of: $0) }.filter { !$0.isEmpty }
+        if names != deviceNames { deviceNames = names }
+        let external = targets.count == 1 && !Self.isBuiltIn(targets[0]) ? names.first : nil
+        if external != externalDeviceName { externalDeviceName = external }
     }
 
     // MARK: - CoreAudio helpers
@@ -185,6 +203,44 @@ final class MicrophoneMonitor {
         guard AudioObjectHasProperty(device, &address) else { return false }
         var settable: DarwinBoolean = false
         return AudioObjectIsPropertySettable(device, &address, &settable) == noErr && settable.boolValue
+    }
+
+    private static func isBuiltIn(_ device: AudioObjectID) -> Bool {
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var addr = address(kAudioDevicePropertyTransportType, scope: kAudioObjectPropertyScopeGlobal)
+        return AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &transport) == noErr
+            && transport == kAudioDeviceTransportTypeBuiltIn
+    }
+
+    private static func isRunning(_ device: AudioObjectID) -> Bool {
+        var running: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var addr = address(kAudioDevicePropertyDeviceIsRunningSomewhere, scope: kAudioObjectPropertyScopeGlobal)
+        return AudioObjectHasProperty(device, &addr)
+            && AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &running) == noErr
+            && running != 0
+    }
+
+    /// Muted by its switch, or turned all the way down when it has none.
+    private static func isMuted(_ device: AudioObjectID) -> Bool {
+        var muted: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var muteAddr = address(kAudioDevicePropertyMute)
+        if AudioObjectHasProperty(device, &muteAddr),
+           AudioObjectGetPropertyData(device, &muteAddr, 0, nil, &size, &muted) == noErr {
+            return muted != 0
+        }
+        return gain(of: device).map { $0 < 0.005 } ?? false
+    }
+
+    private static func gain(of device: AudioObjectID) -> Float32? {
+        var value: Float32 = 0
+        var size = UInt32(MemoryLayout<Float32>.size)
+        var addr = address(kAudioDevicePropertyVolumeScalar)
+        guard AudioObjectHasProperty(device, &addr),
+              AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &value) == noErr else { return nil }
+        return value
     }
 
     private static func defaultInputDevice() -> AudioObjectID {

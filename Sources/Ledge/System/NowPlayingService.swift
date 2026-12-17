@@ -33,6 +33,9 @@ final class NowPlayingService {
     private(set) var elapsed: Double = 0
     private(set) var elapsedAt = Date.now
     private(set) var rate: Double = 1
+    /// The helper keeps failing to start (or is missing), so nothing can be read right now.
+    /// Ledge keeps retrying; this only lets Settings say why the island shows no music.
+    private(set) var isHelperUnavailable = false
 
     /// A new track started; not raised for whatever was already playing when Ledge launched.
     @ObservationIgnored var onTrackChange: (() -> Void)?
@@ -47,6 +50,7 @@ final class NowPlayingService {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var hasReported = false
     @ObservationIgnored private var icons: [String: NSImage] = [:]
+    @ObservationIgnored private var quickFailures = 0
 
     var duration: Double { track?.duration ?? 0 }
 
@@ -132,7 +136,10 @@ final class NowPlayingService {
     }
 
     private func launch() {
-        guard let helper = Self.helperURL else { return }
+        guard let helper = Self.helperURL else {
+            isHelperUnavailable = true
+            return
+        }
         // Writing to a helper that just died must fail quietly instead of killing Ledge.
         signal(SIGPIPE, SIG_IGN)
         let process = Process()
@@ -151,6 +158,7 @@ final class NowPlayingService {
         do {
             try process.run()
         } catch {
+            noteFailure()
             scheduleRestart()
             return
         }
@@ -171,12 +179,19 @@ final class NowPlayingService {
 
     private func helperExited(_ token: Int) {
         guard token == generation else { return }
+        if Date.now.timeIntervalSince(launchedAt) < 5 { noteFailure() }
         process = nil
         input = nil
         readTask?.cancel()
         readTask = nil
         clear()
         scheduleRestart()
+    }
+
+    /// Three quick deaths in a row means it isn't a hiccup.
+    private func noteFailure() {
+        quickFailures += 1
+        if quickFailures >= 3, !isHelperUnavailable { isHelperUnavailable = true }
     }
 
     private func scheduleRestart() {
@@ -217,6 +232,8 @@ final class NowPlayingService {
             onTrackChange?()
         }
         hasReported = true
+        quickFailures = 0
+        if isHelperUnavailable { isHelperUnavailable = false }
         onChange?()
     }
 
@@ -391,3 +408,12 @@ nonisolated extension RGB {
         }
     }
 }
+
+#if DEBUG
+extension NowPlayingService {
+    /// Shows a made-up report, for snapshots of the player without anything actually playing.
+    func debugShow(_ report: NowPlayingReport) {
+        apply(report, token: generation)
+    }
+}
+#endif

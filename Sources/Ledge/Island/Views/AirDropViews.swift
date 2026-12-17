@@ -6,10 +6,10 @@ enum AirDropColor {
     static let light = Color(red: 0.48, green: 0.80, blue: 1)
 }
 
-// MARK: - Dual Drop-Zone (Left: Micro-Tray | Right: AirDrop)
+// MARK: - Dual Drop-Zone (Left: Tray | Right: AirDrop)
 
 /// Dragging files, images, or links toward the notch opens two calm drop zones:
-/// Left stashes into the temporary Micro-Tray; Right sends immediately via AirDrop.
+/// Left keeps it in the Tray; Right sends immediately via AirDrop.
 struct DropZoneView: View {
     let session: DropSession
     @Environment(IslandModel.self) private var model
@@ -38,15 +38,15 @@ struct DropZoneView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
                         }
                         Text(session.label)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.75))
+                            .font(.island(.footnote, weight: .medium))
+                            .foregroundStyle(.ink(.secondary))
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
                 } trailing: {
                     Text(session.count > 1 ? tr("\(session.count) 项", "\(session.count) items") : tr("松手放入", "Drop"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.45))
+                        .font(.island(.footnote, weight: .medium))
+                        .foregroundStyle(.ink(.quaternary))
                 }
 
                 // Dual drop targets
@@ -82,7 +82,7 @@ struct DropZoneView: View {
             }
         }
         .foregroundStyle(.white)
-        .animation(.interpolatingSpring(mass: 0.75, stiffness: 400, damping: 28), value: session.target)
+        .animation(IslandMotion.hover, value: session.target)
     }
 }
 
@@ -105,12 +105,12 @@ private struct DropSlot: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.island(.body, weight: .semibold))
                     .foregroundStyle(.white.opacity(isTargeted ? 0.98 : 0.85))
                     .contentTransition(.interpolate)
                 Text(subtitle)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .font(.island(.footnote))
+                    .foregroundStyle(.ink(.quaternary))
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
@@ -202,14 +202,14 @@ struct AirDropWings: View {
         WingsLayout(inset: 14) {
             HStack(spacing: 6) {
                 Image(systemName: "dot.radiowaves.up.forward")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.island(.headline, weight: .semibold))
                     .foregroundStyle(AirDropColor.light)
                     .symbolEffect(.variableColor.iterative.dimInactiveLayers, isActive: isSending)
                     .symbolEffectsRemoved(!isSending)
                     .frame(minWidth: 18)
                 Text(tr("隔空投送", "AirDrop"))
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.92))
+                    .font(.island(.body, weight: .semibold))
+                    .foregroundStyle(.ink(.primary))
                     .lineLimit(1)
             }
         } trailing: {
@@ -217,7 +217,7 @@ struct AirDropWings: View {
                 switch status {
                 case .sending(let label):
                     Text(label)
-                        .foregroundStyle(.white.opacity(0.65))
+                        .foregroundStyle(.ink(.tertiary))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 case .sent(let count):
@@ -229,10 +229,10 @@ struct AirDropWings: View {
                     }
                 case .failed:
                     Text(tr("没有送出", "Not sent"))
-                        .foregroundStyle(.white.opacity(0.50))
+                        .foregroundStyle(.ink(.quaternary))
                 }
             }
-            .font(.system(size: 12, weight: .semibold))
+            .font(.island(.body, weight: .semibold))
         }
         .foregroundStyle(.white)
     }
@@ -243,52 +243,128 @@ struct AirDropWings: View {
     }
 }
 
-// MARK: - Micro-Tray Shelf View (Inside Expanded Island)
+// MARK: - Tray shelf (inside the expanded island)
 
 /// Shows stashed files/images/links in a clean horizontal strip: drag any card directly out into
 /// any app, click to copy, AirDrop one item, or clear the tray.
 struct TrayShelfView: View {
     @Environment(IslandModel.self) private var model
     @Environment(TrayStore.self) private var tray
+    @State private var overflow = ScrollEdges()
 
     var body: some View {
         VStack(spacing: 8) {
             HStack {
                 HStack(spacing: 5) {
                     Image(systemName: "tray.full.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.58))
+                        .font(.island(.footnote, weight: .semibold))
+                        .foregroundStyle(.ink(.tertiary))
                     Text(tr("暂存区 · 拖出或点按复制", "Tray · Drag out or click to copy"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.52))
+                        .font(.island(.footnote, weight: .medium))
+                        .foregroundStyle(.ink(.quaternary))
                 }
                 Spacer()
-                Button {
-                    Haptics.soft()
-                    withAnimation(IslandController.open) { tray.clearAll() }
-                } label: {
-                    Text(tr("清空", "Clear"))
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.55))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(Capsule().fill(Color.white.opacity(0.08)))
+                if !tray.isEmpty {
+                    Button {
+                        Haptics.soft()
+                        withAnimation(IslandMotion.open) { tray.clearWithUndo() }
+                    } label: {
+                        Text(tr("清空", "Clear"))
+                            .font(.island(.footnote, weight: .semibold))
+                            .foregroundStyle(.ink(.tertiary))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(Color.white.opacity(0.08)))
+                    }
+                    .buttonStyle(PressScaleStyle())
                 }
-                .buttonStyle(PressScaleStyle())
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(tray.items) { item in
-                        TrayItemCard(item: item)
-                            .transition(.asymmetric(
-                                insertion: .opacity.combined(with: .scale(scale: 0.88)),
-                                removal: .opacity.combined(with: .scale(scale: 0.85))
-                            ))
-                    }
+            if tray.isEmpty, let cleared = tray.recentlyCleared {
+                ClearedTrayNotice(count: cleared.count) {
+                    Haptics.soft()
+                    withAnimation(IslandMotion.open) { tray.undoClear() }
+                }
+                .frame(height: 68)
+                .transition(.opacity)
+            } else {
+                cards
+            }
+        }
+        .onAppear { tray.pruneUnavailable() }
+    }
+
+    private var cards: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(tray.items) { item in
+                    TrayItemCard(item: item)
+                        .transition(.asymmetric(
+                            insertion: .opacity.combined(with: .scale(scale: 0.88)),
+                            removal: .opacity.combined(with: .scale(scale: 0.85))
+                        ))
                 }
             }
-            .frame(height: 68)
+        }
+        .onScrollGeometryChange(for: ScrollEdges.self) { geometry in
+            ScrollEdges(
+                leading: geometry.contentOffset.x > 1,
+                trailing: geometry.contentOffset.x + geometry.containerSize.width < geometry.contentSize.width - 1
+            )
+        } action: { _, edges in
+            withAnimation(IslandMotion.highlight) { overflow = edges }
+        }
+        .mask(EdgeFade(leading: overflow.leading, trailing: overflow.trailing))
+        .frame(height: 68)
+    }
+}
+
+/// Shown for a few seconds after "Clear", so a misclick never costs what was set aside.
+private struct ClearedTrayNotice: View {
+    let count: Int
+    let undo: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "trash")
+                .font(.island(.body, weight: .semibold))
+                .foregroundStyle(.ink(.tertiary))
+            Text(tr("已清空 \(count) 项", count == 1 ? "Cleared 1 item" : "Cleared \(count) items"))
+                .font(.island(.body, weight: .medium))
+                .foregroundStyle(.ink(.secondary))
+            Button(action: undo) {
+                Text(tr("撤销", "Undo"))
+                    .font(.island(.footnote, weight: .semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color.white.opacity(0.9)))
+                    .contentShape(.capsule)
+            }
+            .buttonStyle(PressScaleStyle())
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Which ends of a horizontal strip have more content past them.
+private struct ScrollEdges: Equatable {
+    var leading = false
+    var trailing = false
+}
+
+/// Fades a strip's edges where more cards wait beyond them, so the overflow is visible.
+private struct EdgeFade: View {
+    let leading: Bool
+    let trailing: Bool
+
+    var body: some View {
+        HStack(spacing: 0) {
+            LinearGradient(colors: [.black.opacity(leading ? 0 : 1), .black], startPoint: .leading, endPoint: .trailing)
+                .frame(width: 18)
+            Rectangle()
+            LinearGradient(colors: [.black, .black.opacity(trailing ? 0 : 1)], startPoint: .leading, endPoint: .trailing)
+                .frame(width: 18)
         }
     }
 }
@@ -309,16 +385,22 @@ private struct TrayItemCard: View {
                     .aspectRatio(contentMode: .fill)
                     .frame(width: 44, height: 38)
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .opacity(copied ? 0.35 : 1)
+                    .opacity(copied ? 0.35 : (hovering ? 0.55 : 1))
                 if copied {
                     Image(systemName: "checkmark")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(.white)
+                } else if hovering {
+                    // Clicking copies; say so where the pointer already is.
+                    Image(systemName: "doc.on.doc.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.ink(.primary))
+                        .transition(.opacity)
                 }
             }
             Text(copied ? tr("已复制", "Copied") : item.title)
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(.white.opacity(copied ? 0.92 : 0.72))
+                .font(.island(.caption, weight: .medium))
+                .foregroundStyle(.ink(copied ? .primary : .secondary))
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(width: 66)
@@ -333,34 +415,16 @@ private struct TrayItemCard: View {
         }
         .overlay(alignment: .topTrailing) {
             if hovering {
-                HStack(spacing: 2) {
-                    Button {
-                        Haptics.soft()
+                HStack(spacing: 0) {
+                    CardButton(symbol: "dot.radiowaves.up.forward", fill: AirDropColor.deep.opacity(0.9),
+                               help: tr("隔空投送", "AirDrop")) {
                         model.shareParcelHandler?(item.parcel)
-                    } label: {
-                        Image(systemName: "dot.radiowaves.up.forward")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 16, height: 16)
-                            .background(Circle().fill(AirDropColor.deep.opacity(0.9)))
                     }
-                    .buttonStyle(.plain)
-                    .help(tr("隔空投送", "AirDrop"))
-
-                    Button {
-                        Haptics.soft()
-                        withAnimation(IslandController.close) { tray.remove(item.id) }
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.9))
-                            .frame(width: 16, height: 16)
-                            .background(Circle().fill(Color.black.opacity(0.72)))
+                    CardButton(symbol: "xmark", fill: Color.black.opacity(0.72),
+                               help: tr("移出暂存区", "Remove from Tray")) {
+                        withAnimation(IslandMotion.close) { tray.remove(item.id) }
                     }
-                    .buttonStyle(.plain)
-                    .help(tr("移出暂存区", "Remove from Tray"))
                 }
-                .padding(3)
                 .transition(.opacity)
             }
         }
@@ -368,10 +432,10 @@ private struct TrayItemCard: View {
         .onTapGesture {
             Haptics.soft()
             tray.copyToClipboard(item)
-            withAnimation(.easeOut(duration: 0.15)) { copied = true }
+            withAnimation(IslandMotion.highlight) { copied = true }
             Task {
                 try? await Task.sleep(for: .milliseconds(900))
-                withAnimation(.easeOut(duration: 0.2)) { copied = false }
+                withAnimation(IslandMotion.swap) { copied = false }
             }
         }
         .onDrag {
@@ -379,8 +443,39 @@ private struct TrayItemCard: View {
             return item.itemProvider()
         }
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.14), value: hovering)
+        .animation(IslandMotion.highlight, value: hovering)
         .help(item.title)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.title)
+        .accessibilityHint(tr("点按复制，或拖到其他 App", "Click to copy, or drag into another app"))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(named: tr("隔空投送", "AirDrop")) { model.shareParcelHandler?(item.parcel) }
+        .accessibilityAction(named: tr("移出暂存区", "Remove from Tray")) { tray.remove(item.id) }
+    }
+}
+
+/// A small round button on a Tray card: an 18pt circle with a 24pt target around it.
+private struct CardButton: View {
+    let symbol: String
+    let fill: Color
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            Haptics.soft()
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 18, height: 18)
+                .background(Circle().fill(fill))
+                .frame(width: 24, height: 24)
+                .contentShape(.circle)
+        }
+        .buttonStyle(PressScaleStyle())
+        .help(help)
     }
 }
 
@@ -460,11 +555,11 @@ private struct ShelfTile: View {
                     .contentTransition(.symbolEffect(.replace))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.island(.footnote, weight: .semibold))
                         .foregroundStyle(.white.opacity(isEnabled ? 0.92 : 0.34))
                         .lineLimit(1)
                     Text(subtitle)
-                        .font(.system(size: 10))
+                        .font(.island(.caption))
                         .foregroundStyle(.white.opacity(isEnabled ? 0.48 : 0.22))
                         .lineLimit(1)
                 }
@@ -483,7 +578,7 @@ private struct ShelfTile: View {
         .buttonStyle(PressScaleStyle())
         .disabled(!isEnabled)
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.14), value: hovering)
+        .animation(IslandMotion.highlight, value: hovering)
         .help(help)
     }
 }
@@ -515,12 +610,12 @@ private struct OutputShelfTile: View {
                     .contentTransition(.symbolEffect(.replace))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(tr("声音输出", "Output"))
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.92))
+                        .font(.island(.footnote, weight: .semibold))
+                        .foregroundStyle(.ink(.primary))
                         .lineLimit(1)
                     Text(route.name.isEmpty ? tr("默认", "Default") : DeviceSymbol.shortName(route.name))
-                        .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.48))
+                        .font(.island(.caption))
+                        .foregroundStyle(.ink(.quaternary))
                         .lineLimit(1)
                 }
             }
@@ -539,7 +634,7 @@ private struct OutputShelfTile: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.14), value: hovering)
+        .animation(IslandMotion.highlight, value: hovering)
         .help(tr("切换音频输出设备", "Switch audio output device"))
     }
 }

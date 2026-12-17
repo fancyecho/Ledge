@@ -17,8 +17,21 @@ nonisolated struct HotKeyCombo: Codable, Hashable, Sendable {
     var keyCode: UInt32
     var modifiers: UInt32
 
-    /// Opens and closes the notch island.
-    static let islandStandard = HotKeyCombo(keyCode: UInt32(kVK_ANSI_C), modifiers: UInt32(optionKey))
+    /// Opens and closes the notch island. ⌃⌥ leaves typing alone: ⌥ on its own is how many
+    /// layouts type characters (⌥C is "ç"), which a global shortcut would take from every app.
+    static let islandStandard = HotKeyCombo(keyCode: UInt32(kVK_ANSI_N), modifiers: UInt32(controlKey | optionKey))
+    /// What 1.0 shipped with; kept for anyone already used to it.
+    static let islandLegacy = HotKeyCombo(keyCode: UInt32(kVK_ANSI_C), modifiers: UInt32(optionKey))
+
+    /// Only ⌥ (perhaps with ⇧) on a key that types: the combination then belongs to typing in every
+    /// app (⌥C is "ç", ⌥Space a non-breaking space, ⌥← jumps a word).
+    var takesOverTyping: Bool {
+        let held = modifiers & UInt32(cmdKey | controlKey | optionKey)
+        guard held == UInt32(optionKey) else { return false }
+        let functionKeys = [kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
+                            kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20]
+        return !functionKeys.contains(Int(keyCode))
+    }
 }
 
 /// Language and shortcut preferences. Views read these through observation,
@@ -29,7 +42,7 @@ final class AppSettings {
 
     var language: AppLanguage {
         didSet {
-            UserDefaults.standard.set(language.rawValue, forKey: Keys.language)
+            UserDefaults.standard.set(language.rawValue, forKey: Pref.language)
             rebuild()
         }
     }
@@ -38,7 +51,7 @@ final class AppSettings {
     var islandHotKey: HotKeyCombo? {
         didSet {
             let data = islandHotKey.flatMap { try? JSONEncoder().encode($0) }
-            UserDefaults.standard.set(data ?? Data(), forKey: Keys.islandHotKey)
+            UserDefaults.standard.set(data ?? Data(), forKey: Pref.islandHotKey)
             applyIslandHotKey()
         }
     }
@@ -46,6 +59,9 @@ final class AppSettings {
     var isRecordingIslandHotKey = false {
         didSet { applyIslandHotKey() }
     }
+
+    /// No preferences were saved before this launch: a new install, not an update.
+    let isFirstLaunch: Bool
 
     private(set) var islandHotKeyStatus: HotKeyStatus = .disabled
     private(set) var isChinese: Bool = true
@@ -57,27 +73,30 @@ final class AppSettings {
         didSet { applyIslandHotKey() }
     }
 
-    private enum Keys {
-        static let language = "language"
-        static let islandHotKey = "islandHotKey"
-    }
-
     private init() {
         let defaults = UserDefaults.standard
-        language = defaults.string(forKey: Keys.language).flatMap(AppLanguage.init(rawValue:)) ?? .system
-        if let data = defaults.data(forKey: Keys.islandHotKey) {
+        isFirstLaunch = !Self.hasRunBefore
+        language = defaults.string(forKey: Pref.language).flatMap(AppLanguage.init(rawValue:)) ?? .system
+        if let data = defaults.data(forKey: Pref.islandHotKey) {
             islandHotKey = data.isEmpty ? nil : (try? JSONDecoder().decode(HotKeyCombo.self, from: data)) ?? .islandStandard
+        } else if !isFirstLaunch {
+            // Upgrading from 1.0, which never stored its default: keep the shortcut people learned.
+            islandHotKey = .islandLegacy
+            defaults.set(try? JSONEncoder().encode(HotKeyCombo.islandLegacy), forKey: Pref.islandHotKey)
         } else {
             islandHotKey = .islandStandard
         }
         rebuild()
     }
 
+    /// Ledge has saved preferences from an earlier launch (anything at all, a menu bar position say).
+    static var hasRunBefore: Bool {
+        guard let id = Bundle.main.bundleIdentifier else { return false }
+        return !(UserDefaults.standard.persistentDomain(forName: id) ?? [:]).isEmpty
+    }
+
     func weekdayLabel(for date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.dateFormat = isChinese ? "EEE" : "EEE"
-        return formatter.string(from: date)
+        date.formatted(.dateTime.weekday(.abbreviated).locale(locale))
     }
 
     func dayNumber(for date: Date) -> Int {

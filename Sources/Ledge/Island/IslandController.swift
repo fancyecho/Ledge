@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 
 /// Which parts of the island are switched on (Settings › Island).
@@ -14,6 +15,7 @@ struct IslandPreferences: Equatable {
     var micMonitor: Bool
     var realTimeSpectrum: Bool
     var lyrics: Bool
+    var display: IslandDisplay
 
     static var current: IslandPreferences {
         let defaults = UserDefaults.standard
@@ -28,40 +30,14 @@ struct IslandPreferences: Equatable {
             avoidFullScreen: defaults.bool(forKey: Pref.islandAvoidFullScreen),
             micMonitor: defaults.bool(forKey: Pref.islandMicMonitor),
             realTimeSpectrum: defaults.bool(forKey: Pref.islandRealTimeSpectrum),
-            lyrics: defaults.bool(forKey: Pref.islandLyrics)
+            lyrics: defaults.bool(forKey: Pref.islandLyrics),
+            display: defaults.string(forKey: Pref.islandDisplay).flatMap(IslandDisplay.init(rawValue:)) ?? .automatic
         )
     }
 }
 
 /// Runs the notch island: owns its window, system monitors, gesture-driven morphing, and state machine.
 final class IslandController {
-    // Alcove-calibrated mass/stiffness/damping springs; gracefully soften when Reduce Motion is enabled.
-    static var open: Animation {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            ? .easeOut(duration: 0.18)
-            : .interpolatingSpring(mass: 0.9, stiffness: 360, damping: 27)
-    }
-    static var close: Animation {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            ? .easeInOut(duration: 0.16)
-            : .interpolatingSpring(mass: 0.85, stiffness: 420, damping: 35)
-    }
-    static var hover: Animation {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            ? .easeOut(duration: 0.14)
-            : .interpolatingSpring(mass: 0.75, stiffness: 420, damping: 28)
-    }
-    static var stretch: Animation {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            ? .easeOut(duration: 0.16)
-            : .interpolatingSpring(mass: 0.7, stiffness: 440, damping: 24)
-    }
-    static func gestureRelease(velocity: CGFloat) -> Animation {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            ? .easeOut(duration: 0.18)
-            : .interpolatingSpring(mass: 0.9, stiffness: 360, damping: 27, initialVelocity: Double(max(-12, min(12, velocity))))
-    }
-
     static let pauseLinger: TimeInterval = 20
 
     let model: IslandModel
@@ -75,7 +51,8 @@ final class IslandController {
     let fullScreen = FullScreenMonitor()
     let spectrum = AudioSpectrumTap()
     let lyrics = LyricsService()
-    let tray = TrayStore()
+    /// Shared with the app so stashed items outlive the island being switched off.
+    let tray = TrayStore.shared
     var onOpenSettings: ((SettingsTab) -> Void)?
 
     private let panel = IslandPanel()
@@ -88,14 +65,17 @@ final class IslandController {
     private var swipeMonitor: Any?
 
     // Continuous trackpad gesture state
-    private enum GestureAxis { case undecided, vertical, horizontal }
     private var isSwipingIsland = false
-    private var gestureAxis: GestureAxis = .undecided
-    private var gestureStartExpanded = false
-    private var swipeTravel = CGSize.zero
-    private var lastVerticalDelta: CGFloat = 0
+    private var swipe = SwipeGesture(startedExpanded: false)
     private var gestureDetentFired = false
+    /// The Tray's card strip scrolls sideways, so its events keep flowing to it; only the vertical
+    /// open/close morph is driven alongside, never a track skip.
+    private var gesturePassesThrough = false
     private var wheelQuietUntil = Date.distantPast
+
+    /// Esc, Space and ←/→, held only while the island is open from the keyboard shortcut.
+    private var navigationKeys: [(key: GlobalHotKey, combo: HotKeyCombo)] = []
+    private var navigationKeysActive = false
 
     private var unlockTask: Task<Void, Never>?
     private var isUnlocking = false
@@ -111,6 +91,10 @@ final class IslandController {
     private var collapseTask: Task<Void, Never>?
     private var watchTask: Task<Void, Never>?
     private var bannerTask: Task<Void, Never>?
+    private var bannerQueue = BannerQueue()
+    /// The short pause between one banner closing and the next queued one opening.
+    private var queueTask: Task<Void, Never>?
+    private var bannerEndsAt: TimeInterval = 0
     private var inlineTask: Task<Void, Never>?
     private var routeTask: Task<Void, Never>?
     private var lingerTask: Task<Void, Never>?
@@ -120,7 +104,7 @@ final class IslandController {
     private var feedbackSound: NSSound?
 
     init() {
-        model = IslandModel(geometry: NotchGeometry(screen: NotchGeometry.preferredScreen()))
+        model = IslandModel(geometry: NotchGeometry(screen: NotchGeometry.preferredScreen(for: IslandPreferences.current.display)))
         let root = IslandView()
             .environment(model)
             .environment(media)
@@ -171,7 +155,6 @@ final class IslandController {
         notchSpace?.add(panel)
         volume.start()
         power.start()
-        fullScreen.start { [weak self] in self?.model.geometry.screenFrame ?? .zero }
         applyPreferences(force: true)
         startPointerTracking()
         startSwipeTracking()
@@ -208,9 +191,10 @@ final class IslandController {
         if let swipeMonitor { NSEvent.removeMonitor(swipeMonitor) }
         swipeMonitor = nil
         removeKeyMonitor()
+        setNavigationKeys(active: false)
         keyTap.stop()
         dragWatcher.stop()
-        for task in [dwellTask, collapseTask, watchTask, bannerTask, inlineTask, routeTask, lingerTask, trustTask, unlockTask, stretchTask, dropTask] {
+        for task in [dwellTask, collapseTask, watchTask, bannerTask, queueTask, inlineTask, routeTask, lingerTask, trustTask, unlockTask, stretchTask, dropTask] {
             task?.cancel()
         }
         volume.stop()
@@ -221,7 +205,6 @@ final class IslandController {
         fullScreen.stop()
         spectrum.stop()
         lyrics.clear()
-        tray.clearAll()
         notchSpace?.remove(panel)
         notchSpace = nil
         panel.orderOut(nil)
@@ -236,9 +219,11 @@ final class IslandController {
         let alreadyOpen = model.isExpanded && model.gestureExpand == nil
         guard !alreadyOpen else { return }
         bannerTask?.cancel()
+        // Opening the island shows everything there is; queued news would only be stale later.
+        bannerQueue.removeAll()
         bluetooth.refreshBatteries()
         Haptics.soft()
-        let anim = velocity != 0 ? Self.gestureRelease(velocity: velocity) : Self.open
+        let anim = velocity != 0 ? IslandMotion.release(velocity: velocity) : IslandMotion.open
         withAnimation(anim) {
             model.gestureExpand = nil
             model.isExpanded = true
@@ -248,14 +233,60 @@ final class IslandController {
         startWatching()
     }
 
-    func toggleExpanded() {
-        model.isExpanded ? collapse() : expand()
+    /// The shortcut opens the island for the keyboard too: Esc closes it, Space plays or pauses,
+    /// ← and → change tracks, until it closes again.
+    func toggleExpanded(fromKeyboard: Bool = false) {
+        if model.isExpanded {
+            collapse()
+        } else {
+            expand()
+            if fromKeyboard, model.isExpanded { setNavigationKeys(active: true) }
+        }
+    }
+
+    private func setNavigationKeys(active: Bool) {
+        guard active != navigationKeysActive else { return }
+        navigationKeysActive = active
+        if navigationKeys.isEmpty {
+            let bindings: [(code: Int, action: @MainActor () -> Void)] = [
+                (kVK_Escape, { [weak self] in self?.collapse() }),
+                (kVK_Space, { [weak self] in self?.media.send(.toggle) }),
+                (kVK_LeftArrow, { [weak self] in self?.skipFromKeyboard(.previous) }),
+                (kVK_RightArrow, { [weak self] in self?.skipFromKeyboard(.next) }),
+            ]
+            // Ids after the island shortcut's own (3).
+            navigationKeys = bindings.enumerated().map { index, binding in
+                (GlobalHotKey(id: 10 + UInt32(index), action: binding.action), HotKeyCombo(keyCode: UInt32(binding.code), modifiers: 0))
+            }
+        }
+        for (key, combo) in navigationKeys {
+            if active {
+                _ = key.register(combo)
+            } else {
+                key.unregister()
+            }
+        }
+    }
+
+    private func skipFromKeyboard(_ command: NowPlayingService.Command) {
+        guard media.track != nil else { return }
+        media.send(command)
+        Haptics.confirm()
+        let direction: CGFloat = command == .next ? -1 : 1
+        withAnimation(IslandMotion.kick) { model.mediaNudge = direction * 0.85 }
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(110))
+            withAnimation(IslandMotion.stretch) { self?.model.mediaNudge = 0 }
+        }
     }
 
     func collapse(velocity: CGFloat = 0) {
+        setNavigationKeys(active: false)
+        // A drag on the player's volume bar can end with the island instead of a mouse-up.
+        model.playerVolumeQuietUntil = .distantPast
         guard model.isExpanded || model.gestureExpand != nil else { return }
         Haptics.soft()
-        let anim = velocity != 0 ? Self.gestureRelease(velocity: velocity) : Self.close
+        let anim = velocity != 0 ? IslandMotion.release(velocity: velocity) : IslandMotion.close
         withAnimation(anim) {
             model.gestureExpand = nil
             model.isExpanded = false
@@ -284,13 +315,13 @@ final class IslandController {
     private func pulseEdge(direction: CGFloat) {
         stretchTask?.cancel()
         Haptics.tick()
-        withAnimation(.interpolatingSpring(mass: 0.65, stiffness: 460, damping: 24)) {
+        withAnimation(IslandMotion.kick) {
             model.edgeStretch = direction * 5.5
         }
         stretchTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(100))
             guard let self, !Task.isCancelled else { return }
-            withAnimation(Self.stretch) { self.model.edgeStretch = 0 }
+            withAnimation(IslandMotion.stretch) { self.model.edgeStretch = 0 }
         }
     }
 
@@ -298,31 +329,42 @@ final class IslandController {
         stretchTask?.cancel()
         let clamped = max(-7, min(7, value))
         if clamped == 0 {
-            withAnimation(Self.stretch) { model.edgeStretch = 0 }
+            withAnimation(IslandMotion.stretch) { model.edgeStretch = 0 }
         } else {
             if abs(model.edgeStretch) < 0.5 { Haptics.tick() }
-            withAnimation(.interactiveSpring(duration: 0.10)) { model.edgeStretch = clamped }
+            withAnimation(IslandMotion.tracking) { model.edgeStretch = clamped }
         }
     }
 
     // MARK: - Banners
 
-    private func present(_ banner: IslandBanner, for duration: Duration) {
-        guard !model.isExpanded, model.drop == nil else { return }
+    @discardableResult
+    private func present(_ banner: IslandBanner, for duration: Duration) -> Bool {
+        guard !model.isExpanded, model.drop == nil else { return false }
         // In full-screen avoidance mode, only let explicit user-triggered HUDs / mic mute through.
         if model.isFullScreenSuppressed, banner.kind != .level, banner.kind != .mic {
-            return
+            return false
         }
-        if model.banner?.kind == banner.kind {
+        let now = ProcessInfo.processInfo.systemUptime
+        let seconds = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+        switch bannerQueue.decide(incoming: banner, current: model.banner) {
+        case .wait:
+            bannerQueue.enqueue(banner, seconds: seconds, at: now)
+            return true
+        case .update:
             if model.banner?.subject == banner.subject {
                 model.banner = banner
             } else {
-                withAnimation(.smooth(duration: 0.22)) { model.banner = banner }
+                withAnimation(IslandMotion.swap) { model.banner = banner }
             }
-        } else {
+        case .show:
+            if let current = model.banner, BannerQueue.shouldResume(current, remaining: bannerEndsAt - now) {
+                bannerQueue.enqueue(current, seconds: bannerEndsAt - now, at: now)
+            }
             dwellTask?.cancel()
-            withAnimation(Self.open) { model.banner = banner }
+            withAnimation(IslandMotion.open) { model.banner = banner }
         }
+        bannerEndsAt = now + seconds
         bannerTask?.cancel()
         bannerTask = Task { [weak self] in
             try? await Task.sleep(for: duration)
@@ -330,13 +372,40 @@ final class IslandController {
                 try? await Task.sleep(for: .milliseconds(160))
             }
             guard let self, !Task.isCancelled else { return }
-            withAnimation(Self.close) {
-                self.model.banner = nil
-                self.model.edgeStretch = 0
-            }
-            self.refreshPointer()
+            self.dismissBanner()
         }
         refreshPointer()
+        return true
+    }
+
+    /// Closes the banner, then gives the island to whatever was waiting behind it.
+    private func dismissBanner() {
+        withAnimation(IslandMotion.close) {
+            model.banner = nil
+            model.edgeStretch = 0
+        }
+        refreshPointer()
+        guard let next = bannerQueue.next(at: ProcessInfo.processInfo.systemUptime) else { return }
+        queueTask?.cancel()
+        queueTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard let self, !Task.isCancelled else { return }
+            // Something else took the island in the meantime: wait behind it, keeping its age.
+            if self.model.banner != nil {
+                self.bannerQueue.enqueue(next.banner, seconds: next.seconds, at: next.queuedAt)
+                return
+            }
+            self.present(next.banner, for: .seconds(next.seconds))
+        }
+    }
+
+    /// Mentions a new version once, when the island is free to; otherwise the next check tries again.
+    func announceUpdate(_ release: AppRelease) {
+        let defaults = UserDefaults.standard
+        guard defaults.string(forKey: Pref.announcedUpdateVersion) != release.version, !model.isLocked else { return }
+        if present(.update(version: release.version), for: .seconds(6)) {
+            defaults.set(release.version, forKey: Pref.announcedUpdateVersion)
+        }
     }
 
     private func showLevel(_ kind: LevelKind) {
@@ -347,8 +416,10 @@ final class IslandController {
             present(.level(hud), for: .seconds(duration > 0 ? duration : 1.6))
             return
         }
+        // The player's own volume bar already shows the change.
+        if kind == .volume, Date.now < model.playerVolumeQuietUntil { return }
         if model.inlineLevel == nil {
-            withAnimation(Self.open) { model.inlineLevel = hud }
+            withAnimation(IslandMotion.open) { model.inlineLevel = hud }
         } else {
             model.inlineLevel = hud
         }
@@ -356,7 +427,7 @@ final class IslandController {
         inlineTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.6))
             guard let self, !Task.isCancelled else { return }
-            withAnimation(Self.close) {
+            withAnimation(IslandMotion.close) {
                 self.model.inlineLevel = nil
                 self.model.edgeStretch = 0
             }
@@ -404,7 +475,7 @@ final class IslandController {
             dwellTask?.cancel()
             collapse()
         }
-        withAnimation(Self.close) {
+        withAnimation(IslandMotion.close) {
             model.isFullScreenSuppressed = suppressed
         }
         syncSpectrumTap()
@@ -415,7 +486,7 @@ final class IslandController {
     private func observeLyricsAndTray() {
         withObservationTracking {
             _ = lyrics.hasLyrics
-            _ = tray.items.count
+            _ = tray.showsShelf
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -429,11 +500,11 @@ final class IslandController {
     private func syncLyricsAndTrayFlags() {
         let showLyrics = preferences.lyrics && preferences.nowPlaying && media.isPlaying && lyrics.hasLyrics && !model.isFullScreenSuppressed && !model.isLocked
         if model.showsLiveLyrics != showLyrics {
-            withAnimation(Self.open) { model.showsLiveLyrics = showLyrics }
+            withAnimation(IslandMotion.open) { model.showsLiveLyrics = showLyrics }
         }
-        let hasTray = !tray.isEmpty
+        let hasTray = tray.showsShelf
         if model.hasTrayItems != hasTray {
-            withAnimation(Self.open) {
+            withAnimation(IslandMotion.open) {
                 model.hasTrayItems = hasTray
                 if !hasTray { model.expandedPage = .main }
             }
@@ -478,7 +549,7 @@ final class IslandController {
     private func updateLiveActivity() {
         let hasTrack = preferences.nowPlaying && media.track != nil
         if model.hasTrack != hasTrack {
-            withAnimation(Self.open) { model.hasTrack = hasTrack }
+            withAnimation(IslandMotion.open) { model.hasTrack = hasTrack }
         }
         if media.track == nil || media.isPlaying {
             pausedAt = nil
@@ -514,7 +585,7 @@ final class IslandController {
 
         let next = (live.leading == nil && live.trailing == nil) ? nil : live
         if next != model.live {
-            withAnimation(next == nil ? Self.close : Self.open) { model.live = next }
+            withAnimation(next == nil ? IslandMotion.close : IslandMotion.open) { model.live = next }
             refreshPointer()
         }
 
@@ -532,13 +603,17 @@ final class IslandController {
     // MARK: - Keys
 
     private func takeOverKeys() {
+        let defaults = UserDefaults.standard
         if keyTap.start() {
+            defaults.set(true, forKey: Pref.accessibilityWasTrusted)
             removeKeyMonitor()
             return
         }
         installKeyMonitor()
-        if !UserDefaults.standard.bool(forKey: Pref.islandAskedAccessibility) {
-            UserDefaults.standard.set(true, forKey: Pref.islandAskedAccessibility)
+        if defaults.bool(forKey: Pref.accessibilityWasTrusted) {
+            remindAccessibilityLost()
+        } else if !defaults.bool(forKey: Pref.islandAskedAccessibility) {
+            defaults.set(true, forKey: Pref.islandAskedAccessibility)
             Accessibility.requestAccess()
         }
         trustTask?.cancel()
@@ -547,9 +622,23 @@ final class IslandController {
                 try? await Task.sleep(for: .seconds(2))
                 guard let self else { return }
                 if Accessibility.isTrusted, self.keyTap.start() {
+                    UserDefaults.standard.set(true, forKey: Pref.accessibilityWasTrusted)
                     self.removeKeyMonitor()
                     return
                 }
+            }
+        }
+    }
+
+    /// Once per version: an update re-signed with a different identity loses the grant silently.
+    private func remindAccessibilityLost() {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+        guard UserDefaults.standard.string(forKey: Pref.accessibilityReminderVersion) != version else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, !Accessibility.isTrusted else { return }
+            if self.present(.accessibilityLost, for: .seconds(8)) {
+                UserDefaults.standard.set(version, forKey: Pref.accessibilityReminderVersion)
             }
         }
     }
@@ -651,7 +740,7 @@ final class IslandController {
             MainActor.assumeIsolated { self?.refreshPointer(byMoving: true) }
             return event
         }
-        // Clicking outside an expanded island (e.g. opened via ⌥C) dismisses it naturally.
+        // Clicking outside an expanded island (e.g. opened with the shortcut) dismisses it.
         let globalClick = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleOutsideClick() }
         }
@@ -665,6 +754,10 @@ final class IslandController {
 
     private func refreshPointer(byMoving: Bool = false) {
         let mouse = NSEvent.mouseLocation
+        if byMoving, preferences.display == .pointer, !model.isExpanded, model.drop == nil, model.banner == nil,
+           !NSMouseInRect(mouse, model.geometry.screenFrame, false), let screen = NotchGeometry.screen(containing: mouse) {
+            moveIsland(to: screen)
+        }
         let speed = byMoving ? pointerVelocity.sample(point: mouse, at: ProcessInfo.processInfo.systemUptime) : 0
         // While full-screen suppressed (and not showing a banner or expanded), let all clicks pass straight through.
         let suppressedIdle = model.isFullScreenSuppressed && !model.isExpanded && model.banner == nil && model.drop == nil
@@ -672,7 +765,7 @@ final class IslandController {
         if panel.ignoresMouseEvents == overIsland { panel.ignoresMouseEvents = !overIsland }
 
         if overIsland != model.isHovering {
-            withAnimation(Self.hover) { model.isHovering = overIsland }
+            withAnimation(IslandMotion.hover) { model.isHovering = overIsland }
             if overIsland {
                 pointerEntered(byMoving: byMoving, speed: speed)
             } else {
@@ -755,63 +848,54 @@ final class IslandController {
         guard event.hasPreciseScrollingDeltas else { return handleWheel(event) }
 
         if event.phase.contains(.began) {
-            swipeTravel = .zero
-            lastVerticalDelta = 0
-            gestureAxis = .undecided
+            swipe = SwipeGesture(startedExpanded: model.isExpanded)
             gestureDetentFired = false
-            gestureStartExpanded = model.isExpanded
             isSwipingIsland = model.isHovering
+            gesturePassesThrough = showsTrayShelf
         }
         guard isSwipingIsland else { return event }
+        let passed: NSEvent? = gesturePassesThrough ? event : nil
 
         let inverted = event.isDirectionInvertedFromDevice
         let dx = inverted ? event.scrollingDeltaX : -event.scrollingDeltaX
         let dy = inverted ? event.scrollingDeltaY : -event.scrollingDeltaY
-        swipeTravel.width += dx
-        swipeTravel.height += dy
-        lastVerticalDelta = dy
-
-        if gestureAxis == .undecided, hypot(swipeTravel.width, swipeTravel.height) >= 6 {
-            gestureAxis = abs(swipeTravel.height) >= abs(swipeTravel.width) * 0.9 ? .vertical : .horizontal
+        if swipe.add(dx: dx, dy: dy) {
             dwellTask?.cancel()
             collapseTask?.cancel()
         }
 
         if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
             isSwipingIsland = false
-            let cancelled = event.phase.contains(.cancelled)
-            finishInteractiveGesture(cancelled: cancelled)
-            return nil
+            finishInteractiveGesture(cancelled: event.phase.contains(.cancelled))
+            return passed
         }
 
-        switch gestureAxis {
+        switch swipe.axis {
         case .vertical:
             updateVerticalGesture()
         case .horizontal:
-            updateHorizontalGesture()
+            if !gesturePassesThrough { updateHorizontalGesture() }
         case .undecided:
             break
         }
-        return nil
+        return passed
+    }
+
+    /// The expanded island is showing the Tray's card strip rather than the player.
+    private var showsTrayShelf: Bool {
+        model.isExpanded && !model.isLocked && !tray.isEmpty && !(media.track != nil && model.expandedPage == .main)
+    }
+
+    /// A detent tick each time the swipe crosses the point of no return, either way.
+    private func detent(_ crossed: Bool) {
+        guard crossed != gestureDetentFired else { return }
+        gestureDetentFired = crossed
+        if crossed { Haptics.tick() }
     }
 
     private func updateVerticalGesture() {
-        let base: CGFloat = gestureStartExpanded ? 1 : 0
-        let raw = base + swipeTravel.height / 68.0
-        let progress: CGFloat
-        if raw > 1 {
-            progress = 1 + 0.12 * (1 - exp(-(raw - 1) * 2.5))
-        } else if raw < 0 {
-            progress = -0.06 * (1 - exp(raw * 2.5))
-        } else {
-            progress = raw
-        }
-        let threshold: CGFloat = gestureStartExpanded ? 0.58 : 0.42
-        let crossed = gestureStartExpanded ? (progress <= threshold) : (progress >= threshold)
-        if crossed != gestureDetentFired {
-            gestureDetentFired = crossed
-            if crossed { Haptics.tick() }
-        }
+        let progress = swipe.expandProgress
+        detent(swipe.crossesThreshold)
         withoutAnimation {
             model.gestureExpand = progress
             if progress > 0.08, model.banner != nil { model.banner = nil }
@@ -820,55 +904,33 @@ final class IslandController {
 
     private func updateHorizontalGesture() {
         guard media.track != nil else { return }
-        let normalized = swipeTravel.width / 56.0
-        let damped: CGFloat
-        if abs(normalized) <= 1 {
-            damped = normalized
-        } else {
-            let excess = abs(normalized) - 1
-            damped = (1 + 0.18 * (1 - exp(-excess * 2.5))) * (normalized < 0 ? -1 : 1)
-        }
-        let armed = abs(damped) >= 0.65
-        if armed != gestureDetentFired {
-            gestureDetentFired = armed
-            if armed { Haptics.tick() }
-        }
-        withoutAnimation { model.mediaNudge = damped }
+        detent(swipe.isSkipArmed)
+        withoutAnimation { model.mediaNudge = swipe.skipProgress }
     }
 
     private func finishInteractiveGesture(cancelled: Bool) {
-        switch gestureAxis {
+        switch swipe.axis {
         case .vertical:
-            let progress = model.gestureExpand ?? (gestureStartExpanded ? 1 : 0)
-            let velocity = lastVerticalDelta / 12.0
-            let shouldOpen: Bool
-            if cancelled {
-                shouldOpen = gestureStartExpanded
-            } else if gestureStartExpanded {
-                shouldOpen = !(progress <= 0.58 || velocity < -1.8)
-            } else {
-                shouldOpen = progress >= 0.42 || velocity > 1.8
-            }
-            if shouldOpen {
+            let velocity = swipe.releaseVelocity
+            if swipe.endsOpen(cancelled: cancelled) {
                 expand(velocity: max(velocity, 0))
             } else {
                 collapse(velocity: max(-velocity, 0))
             }
 
         case .horizontal:
-            let nudge = model.mediaNudge
-            if !cancelled, abs(nudge) >= 0.65, media.track != nil {
-                media.send(nudge < 0 ? .next : .previous)
+            if !cancelled, !gesturePassesThrough, swipe.isSkipArmed, media.track != nil {
+                media.send(swipe.skipProgress < 0 ? .next : .previous)
                 Haptics.confirm()
             }
-            withAnimation(Self.stretch) { model.mediaNudge = 0 }
+            withAnimation(IslandMotion.stretch) { model.mediaNudge = 0 }
 
         case .undecided:
             if model.gestureExpand != nil {
-                withAnimation(Self.close) { model.gestureExpand = nil }
+                withAnimation(IslandMotion.close) { model.gestureExpand = nil }
             }
         }
-        gestureAxis = .undecided
+        swipe = SwipeGesture(startedExpanded: model.isExpanded)
     }
 
     private func handleWheel(_ event: NSEvent) -> NSEvent? {
@@ -876,16 +938,18 @@ final class IslandController {
         let inverted = event.isDirectionInvertedFromDevice
         let dx = inverted ? event.scrollingDeltaX : -event.scrollingDeltaX
         let dy = inverted ? event.scrollingDeltaY : -event.scrollingDeltaY
+        // A sideways wheel over the Tray scrolls its cards.
+        if showsTrayShelf, abs(dx) > abs(dy) { return event }
         guard max(abs(dx), abs(dy)) >= 0.5, Date.now >= wheelQuietUntil else { return nil }
         wheelQuietUntil = Date.now.addingTimeInterval(0.42)
         if abs(dx) > abs(dy) * 1.4, media.track != nil {
             media.send(dx < 0 ? .next : .previous)
             Haptics.confirm()
             let direction: CGFloat = dx < 0 ? -1 : 1
-            withAnimation(.interpolatingSpring(mass: 0.6, stiffness: 460, damping: 24)) { model.mediaNudge = direction * 0.85 }
+            withAnimation(IslandMotion.kick) { model.mediaNudge = direction * 0.85 }
             Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(110))
-                withAnimation(Self.stretch) { self?.model.mediaNudge = 0 }
+                withAnimation(IslandMotion.stretch) { self?.model.mediaNudge = 0 }
             }
         } else if abs(dy) > abs(dx) {
             if model.isExpanded {
@@ -897,7 +961,7 @@ final class IslandController {
         return nil
     }
 
-    // MARK: - Dual Drop-Zone (Left: Micro-Tray | Right: AirDrop)
+    // MARK: - Dual Drop-Zone (Left: Tray | Right: AirDrop)
 
     private var notchFrame: NSRect {
         let screen = model.geometry.screenFrame
@@ -920,7 +984,7 @@ final class IslandController {
             dwellTask?.cancel()
             collapseTask?.cancel()
             bannerTask?.cancel()
-            withAnimation(Self.open) {
+            withAnimation(IslandMotion.open) {
                 model.drop = DropSession(icons: parcel.icons, label: parcel.label, count: parcel.count)
                 model.banner = nil
             }
@@ -946,7 +1010,7 @@ final class IslandController {
         }
         if nextTarget != model.drop?.target {
             if nextTarget != .none { Haptics.tick() }
-            withAnimation(Self.hover) { model.drop?.target = nextTarget }
+            withAnimation(IslandMotion.hover) { model.drop?.target = nextTarget }
         }
         refreshPointer()
     }
@@ -962,7 +1026,7 @@ final class IslandController {
 
     private func endDrop() {
         guard model.drop != nil else { return }
-        withAnimation(Self.close) { model.drop = nil }
+        withAnimation(IslandMotion.close) { model.drop = nil }
         refreshPointer()
     }
 
@@ -976,7 +1040,7 @@ final class IslandController {
 
         if session.target == .tray {
             let count = tray.stash(parcel)
-            withAnimation(Self.close) {
+            withAnimation(IslandMotion.close) {
                 model.drop = nil
                 model.isExpanded = false
                 model.inlineLevel = nil
@@ -987,11 +1051,11 @@ final class IslandController {
         }
 
         // Right half (or default): launch parcel into AirDrop.
-        withAnimation(.interpolatingSpring(mass: 0.8, stiffness: 360, damping: 28)) { model.drop?.isLaunching = true }
+        withAnimation(IslandMotion.open) { model.drop?.isLaunching = true }
         dropTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(320))
             guard let self, !Task.isCancelled else { return }
-            withAnimation(Self.close) {
+            withAnimation(IslandMotion.close) {
                 self.model.drop = nil
                 self.model.isExpanded = false
                 self.model.inlineLevel = nil
@@ -1048,7 +1112,7 @@ final class IslandController {
         case .cancelled:
             guard model.banner?.kind == .airDrop else { return }
             bannerTask?.cancel()
-            withAnimation(Self.close) { model.banner = nil }
+            withAnimation(IslandMotion.close) { model.banner = nil }
             refreshPointer()
         }
     }
@@ -1057,7 +1121,7 @@ final class IslandController {
     func debugDrop(target: DropTarget, launching: Bool = false) {
         let urls = ["/System/Applications/Notes.app", "/System/Library/CoreServices/Finder.app", "/System/Applications/Preview.app"].map(URL.init(fileURLWithPath:))
         let parcel = ShareParcel(kind: .files, items: urls, fileURLs: urls)
-        withAnimation(Self.open) {
+        withAnimation(IslandMotion.open) {
             model.drop = DropSession(icons: parcel.icons, label: parcel.label, count: parcel.count, target: target, isLaunching: launching)
             model.banner = nil
         }
@@ -1076,7 +1140,7 @@ final class IslandController {
         guard locked != model.isLocked else { return }
         if locked {
             collapse()
-            withAnimation(Self.close) {
+            withAnimation(IslandMotion.close) {
                 model.isHovering = false
                 model.drop = nil
             }
@@ -1107,8 +1171,12 @@ final class IslandController {
     }
 
     private func screensChanged() {
+        moveIsland(to: NotchGeometry.preferredScreen(for: preferences.display))
+    }
+
+    private func moveIsland(to screen: NSScreen?) {
         brightness.updateDisplay()
-        let geometry = NotchGeometry(screen: NotchGeometry.preferredScreen())
+        let geometry = NotchGeometry(screen: screen)
         guard geometry != model.geometry else { return }
         withoutAnimation { model.geometry = geometry }
         placeWindow()
@@ -1138,7 +1206,16 @@ final class IslandController {
         if force || new.micMonitor != old.micMonitor {
             new.micMonitor ? microphone.start() : microphone.stop()
         }
+        if !force, new.display != old.display {
+            screensChanged()
+        }
         if force || new.avoidFullScreen != old.avoidFullScreen {
+            // The window scan runs every 1.5s, so only while it's wanted.
+            if new.avoidFullScreen {
+                fullScreen.start { [weak self] in self?.model.geometry.screenFrame ?? .zero }
+            } else {
+                fullScreen.stop()
+            }
             fullScreenChanged()
         }
         if force || new.realTimeSpectrum != old.realTimeSpectrum {
