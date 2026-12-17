@@ -21,7 +21,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>1.1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>LSApplicationCategoryType</key>
@@ -30,6 +30,10 @@
 	<string>26.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>LedgeUpdatePublicKey</key>
+	<string>aiiRc4mDMcAFd8SGiZuHw4QfWilr3GrItEquwNr1QAk=</string>
+	<key>LedgeUpdateRepository</key>
+	<string>fancyecho/Ledge</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Ledge 读取系统音频流以在刘海灵动岛中显示实时频谱律动，不会录制或上传任何音频。Ledge samples system audio to drive the real-time spectrum visualizer; no audio is recorded or sent anywhere.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
@@ -38,9 +42,5 @@
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Ledge</string>
-	<key>LedgeUpdatePublicKey</key>
-	<string>aiiRc4mDMcAFd8SGiZuHw4QfWilr3GrItEquwNr1QAk=</string>
-	<key>LedgeUpdateRepository</key>
-	<string>fancyecho/Ledge</string>
 </dict>
 </plist>

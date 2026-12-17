@@ -20,6 +20,9 @@ enum Pref {
     static let islandAskedAccessibility = "islandAskedAccessibility"
     /// Automatically step aside during full-screen video or games (HUDs still appear).
     static let islandAvoidFullScreen = "islandAvoidFullScreen"
+    /// Only Now Playing steps aside in full screen (artwork, waveform, lyrics, track banners);
+    /// everything else stays. Implied by `islandAvoidFullScreen`.
+    static let islandHideNowPlayingInFullScreen = "islandHideNowPlayingInFullScreen"
     /// Show live meeting microphone indicator with one-click global hard mute.
     static let islandMicMonitor = "islandMicMonitor"
     /// Real-time CoreAudio Process Tap FFT spectrum (off = 0%-CPU CoreAnimation visualizer).
@@ -57,6 +60,7 @@ enum Pref {
             islandHaptics: true,
             islandAirDrop: true,
             islandAvoidFullScreen: true,
+            islandHideNowPlayingInFullScreen: false,
             islandMicMonitor: true,
             islandRealTimeSpectrum: false,
             islandLyrics: false,

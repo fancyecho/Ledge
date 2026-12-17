@@ -132,6 +132,7 @@ private struct IslandPane: View {
     @AppStorage(Pref.islandHoverToExpand) private var hoverToExpand = true
     @AppStorage(Pref.islandAvoidFullScreen) private var avoidFullScreen = true
     @AppStorage(Pref.islandNowPlaying) private var nowPlaying = true
+    @AppStorage(Pref.islandHideNowPlayingInFullScreen) private var hideNowPlayingInFullScreen = false
     @AppStorage(Pref.islandRealTimeSpectrum) private var realTimeSpectrum = false
     @AppStorage(Pref.islandLyrics) private var lyrics = false
     @AppStorage(Pref.islandMicMonitor) private var micMonitor = true
@@ -181,6 +182,18 @@ private struct IslandPane: View {
                     Toggle(tr("正在播放", "Now Playing"), isOn: $nowPlaying)
                     if nowPlaying {
                         NowPlayingHealthRow()
+                        Toggle(isOn: Binding(
+                            get: { avoidFullScreen || hideNowPlayingInFullScreen },
+                            set: { hideNowPlayingInFullScreen = $0 }
+                        )) {
+                            SettingLabel(tr("全屏时隐藏正在播放", "Hide Now Playing in full screen"),
+                                         avoidFullScreen
+                                            ? tr("「全屏应用与视频自动避让」已开启，全屏时整个常驻态都会隐藏",
+                                                 "Already covered: \"Auto-hide in full-screen apps & videos\" hides all the wings in full screen")
+                                            : tr("全屏看视频或工作时，刘海两侧不显示封面、波形和歌词，也不弹切歌提示；音量、麦克风等提示照常，展开仍可控制播放",
+                                                 "In full screen, no artwork, waveform, lyrics or track banners beside the notch; volume, mic and other alerts still show, and opening the island still controls playback"))
+                        }
+                        .disabled(avoidFullScreen)
                         Toggle(isOn: $realTimeSpectrum) {
                             SettingLabel(tr("真实音频实时律动（FFT）", "Real-time audio spectrum (FFT)"),
                                          tr("使用系统音频捕获让频谱随真实节拍跳动（需在隐私设置允许「系统音频录制」；关闭则零 CPU 省电运行）",

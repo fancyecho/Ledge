@@ -12,6 +12,7 @@ struct IslandPreferences: Equatable {
     var haptics: Bool
     var airDrop: Bool
     var avoidFullScreen: Bool
+    var hideNowPlayingInFullScreen: Bool
     var micMonitor: Bool
     var realTimeSpectrum: Bool
     var lyrics: Bool
@@ -28,6 +29,7 @@ struct IslandPreferences: Equatable {
             haptics: defaults.bool(forKey: Pref.islandHaptics),
             airDrop: defaults.bool(forKey: Pref.islandAirDrop),
             avoidFullScreen: defaults.bool(forKey: Pref.islandAvoidFullScreen),
+            hideNowPlayingInFullScreen: defaults.bool(forKey: Pref.islandHideNowPlayingInFullScreen),
             micMonitor: defaults.bool(forKey: Pref.islandMicMonitor),
             realTimeSpectrum: defaults.bool(forKey: Pref.islandRealTimeSpectrum),
             lyrics: defaults.bool(forKey: Pref.islandLyrics),
@@ -460,7 +462,7 @@ final class IslandController {
     }
 
     private func syncSpectrumTap() {
-        let shouldRun = preferences.realTimeSpectrum && preferences.nowPlaying && media.isPlaying && !model.isFullScreenSuppressed
+        let shouldRun = preferences.realTimeSpectrum && preferences.nowPlaying && media.isPlaying && !nowPlayingHidden
         if shouldRun {
             spectrum.start()
         } else if spectrum.isRunning {
@@ -470,17 +472,28 @@ final class IslandController {
 
     private func fullScreenChanged() {
         let suppressed = preferences.avoidFullScreen && fullScreen.isFullScreen && !model.isLocked
-        guard suppressed != model.isFullScreenSuppressed else { return }
-        if suppressed {
-            dwellTask?.cancel()
-            collapse()
+        if suppressed != model.isFullScreenSuppressed {
+            if suppressed {
+                dwellTask?.cancel()
+                collapse()
+            }
+            withAnimation(IslandMotion.close) {
+                model.isFullScreenSuppressed = suppressed
+            }
         }
-        withAnimation(IslandMotion.close) {
-            model.isFullScreenSuppressed = suppressed
+        if nowPlayingHidden, model.banner?.kind == .track {
+            bannerTask?.cancel()
+            withAnimation(IslandMotion.close) { model.banner = nil }
         }
         syncSpectrumTap()
         updateLiveActivity()
         refreshPointer()
+    }
+
+    /// Now Playing stays out of the wings: the whole island stepped aside for full screen, or just
+    /// the music did. Opening the island still shows the player, since that's asked for.
+    private var nowPlayingHidden: Bool {
+        model.isFullScreenSuppressed || (preferences.hideNowPlayingInFullScreen && fullScreen.isFullScreen && !model.isLocked)
     }
 
     private func observeLyricsAndTray() {
@@ -498,7 +511,7 @@ final class IslandController {
     }
 
     private func syncLyricsAndTrayFlags() {
-        let showLyrics = preferences.lyrics && preferences.nowPlaying && media.isPlaying && lyrics.hasLyrics && !model.isFullScreenSuppressed && !model.isLocked
+        let showLyrics = preferences.lyrics && preferences.nowPlaying && media.isPlaying && lyrics.hasLyrics && !nowPlayingHidden && !model.isLocked
         if model.showsLiveLyrics != showLyrics {
             withAnimation(IslandMotion.open) { model.showsLiveLyrics = showLyrics }
         }
@@ -542,7 +555,7 @@ final class IslandController {
     }
 
     private func trackChanged() {
-        guard preferences.nowPlaying, media.isPlaying, !model.isExpanded, !model.isFullScreenSuppressed else { return }
+        guard preferences.nowPlaying, media.isPlaying, !model.isExpanded, !nowPlayingHidden else { return }
         present(.track, for: .seconds(3.0))
     }
 
@@ -564,7 +577,7 @@ final class IslandController {
 
         var live = LiveActivity()
         if !model.isFullScreenSuppressed {
-            if playing {
+            if playing, !nowPlayingHidden {
                 live.leading = .artwork
                 live.trailing = .equalizer
             }
@@ -1209,9 +1222,10 @@ final class IslandController {
         if !force, new.display != old.display {
             screensChanged()
         }
-        if force || new.avoidFullScreen != old.avoidFullScreen {
+        let watchesFullScreen = new.avoidFullScreen || new.hideNowPlayingInFullScreen
+        if force || new.avoidFullScreen != old.avoidFullScreen || new.hideNowPlayingInFullScreen != old.hideNowPlayingInFullScreen {
             // The window scan runs every 1.5s, so only while it's wanted.
-            if new.avoidFullScreen {
+            if watchesFullScreen {
                 fullScreen.start { [weak self] in self?.model.geometry.screenFrame ?? .zero }
             } else {
                 fullScreen.stop()
