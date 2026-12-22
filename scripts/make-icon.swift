@@ -4,9 +4,10 @@
 // Needs Xcode (for Icon Composer's ictool). build.sh compiles the document with actool.
 //
 // The idea: the notch itself. A porcelain tile is the display; across its top runs the black bezel, the ledge,
-// and from it the island hangs through concave shoulders like the MacBook's. A short aurora waveform plays inside,
-// and its light spills softly onto the screen below. Flat, frontal shapes; the system's Liquid Glass adds the
-// depth, highlights and shadows, and the dark, clear and tinted looks.
+// and from it the island hangs through concave shoulders like the MacBook's. Inside plays the same six-bar waveform
+// as on the island, in white. Black, white and one shape: the color on the island comes from the album, never from
+// Ledge. Flat, frontal shapes; the system's Liquid Glass adds the depth, highlights and shadows, and the dark,
+// clear and tinted looks.
 import AppKit
 
 let root = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ".")
@@ -16,8 +17,8 @@ let document = root.appendingPathComponent("Resources/AppIcon.icon")
 
 let center = 512.0
 let bezel = 56.0 // the black band across the top, which the island grows out of
-let islandWidth = 540.0, islandBottom = 350.0
-let shoulder = 48.0, cornerRadius = 128.0
+let islandWidth = 620.0, islandBottom = 440.0
+let shoulder = 52.0, cornerRadius = 156.0
 
 /// The bezel and island as one shape: the band runs past both sides of the canvas, then drops into the island
 /// through concave shoulders, down straight sides to a wide rounded base.
@@ -43,9 +44,9 @@ func pill(x: Double, y: Double, width: Double, height: Double) -> String {
     return "<rect x=\"\(x)\" y=\"\(y)\" width=\"\(width)\" height=\"\(height)\" rx=\"\(r)\"/>"
 }
 
-// Five bars of Ledge's now-playing waveform, centered in the part of the island below the bezel.
-let barHeights = [54.0, 104.0, 146.0, 104.0, 54.0]
-let barWidth = 32.0, barGap = 24.0
+// The island's own six bars, caught mid-song: uneven like music, tallest off center, as the live waveform looks.
+let barHeights = [76.0, 148.0, 208.0, 122.0, 168.0, 86.0]
+let barWidth = 38.0, barGap = 27.0
 let waveWidth = Double(barHeights.count) * barWidth + Double(barHeights.count - 1) * barGap
 let waveLeft = center - waveWidth / 2, waveMidY = (bezel + islandBottom) / 2 + 4
 
@@ -68,21 +69,7 @@ let island = svg(
     "<path d=\"\(notchPath())\" fill=\"url(#ink)\"/>",
     "<linearGradient id=\"ink\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\">\(stops([(0, "#16171C"), (1, "#050507")]))</linearGradient>"
 )
-// One aurora across all five bars, sky blue through periwinkle to rose, rather than one per bar.
-let wave = svg(
-    "<g fill=\"url(#aurora)\">\(waveform())</g>",
-    "<linearGradient id=\"aurora\" gradientUnits=\"userSpaceOnUse\" x1=\"\(waveLeft)\" y1=\"0\" "
-        + "x2=\"\(waveLeft + waveWidth)\" y2=\"0\">\(stops([(0, "#9CC8FF"), (0.5, "#A9A2FF"), (1, "#F5A8C8")]))</linearGradient>"
-)
-// The waveform's light on the screen below the island: a wide, low ellipse of periwinkle warming to rose at its rim.
-let glow = svg(
-    "<ellipse cx=\"\(center)\" cy=\"\(islandBottom + 20)\" rx=\"480\" ry=\"300\" fill=\"url(#glow)\"/>",
-    "<radialGradient id=\"glow\" cx=\"0.5\" cy=\"0.5\" r=\"0.5\">"
-        + "<stop offset=\"0\" stop-color=\"#8494FF\" stop-opacity=\"0.62\"/>"
-        + "<stop offset=\"0.38\" stop-color=\"#B2A2F7\" stop-opacity=\"0.30\"/>"
-        + "<stop offset=\"0.7\" stop-color=\"#F4B4CC\" stop-opacity=\"0.10\"/>"
-        + "<stop offset=\"1\" stop-color=\"#F2A9C4\" stop-opacity=\"0\"/></radialGradient>"
-)
+let wave = svg("<g fill=\"#FFFFFF\">\(waveform())</g>")
 
 // MARK: Document
 
@@ -93,12 +80,11 @@ func group(_ file: String, glass: Bool, shadow: Double?) -> [String: Any] {
      "translucency": ["enabled": false, "value": 0]]
 }
 
-let assets = ["wave.svg": wave, "island.svg": island, "glow.svg": glow]
-// Front to back: the waveform, the island (glass, so its edges catch the light), and the glow (plain light, no glass).
+let assets = ["wave.svg": wave, "island.svg": island]
+// Front to back: the waveform, then the island, both glass so their edges catch the light.
 let groups = [
     group("wave.svg", glass: true, shadow: nil),
     group("island.svg", glass: true, shadow: 0.35),
-    group("glow.svg", glass: false, shadow: nil),
 ]
 
 let icon: [String: Any] = [

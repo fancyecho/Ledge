@@ -56,25 +56,6 @@
         "enabled" : false,
         "value" : 0
       }
-    },
-    {
-      "layers" : [
-        {
-          "glass" : false,
-          "image-name" : "glow.svg",
-          "name" : "glow"
-        }
-      ],
-      "lighting" : "individual",
-      "shadow" : {
-        "kind" : "none",
-        "opacity" : 0
-      },
-      "specular" : false,
-      "translucency" : {
-        "enabled" : false,
-        "value" : 0
-      }
     }
   ],
   "supported-platforms" : {
