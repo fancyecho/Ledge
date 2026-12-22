@@ -1,5 +1,6 @@
 // Drives a debug build of Ledge: swift scripts/poke.swift <command>
 // Commands: expand, collapse, settings[:general|:island|:help],
+//           menubar[:off],
 //           drop[:over|:launch|:end], airdrop[:sent|:failed],
 //           snaplevels:<prefix>
 import Foundation

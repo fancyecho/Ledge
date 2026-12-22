@@ -95,14 +95,6 @@ final class AppSettings {
         return !(UserDefaults.standard.persistentDomain(forName: id) ?? [:]).isEmpty
     }
 
-    func weekdayLabel(for date: Date) -> String {
-        date.formatted(.dateTime.weekday(.abbreviated).locale(locale))
-    }
-
-    func dayNumber(for date: Date) -> Int {
-        Calendar.current.component(.day, from: date)
-    }
-
     private func rebuild() {
         switch language {
         case .chinese: isChinese = true

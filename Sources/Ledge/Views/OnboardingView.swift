@@ -1,14 +1,30 @@
 import SwiftUI
 
-/// First launch: what the island does, the gestures nobody would find on their own, and the
-/// permissions, each asked for with its reason instead of a system prompt out of nowhere.
+/// What has been tried on the real island while the guide is open.
+@Observable
+final class OnboardingCoach {
+    private(set) var tried: Set<IslandInteraction> = []
+
+    func record(_ interaction: IslandInteraction) {
+        guard !tried.contains(interaction) else { return }
+        withAnimation(IslandMotion.open) { _ = tried.insert(interaction) }
+    }
+}
+
+/// First launch: what the island does, its gestures tried out on the island itself, which is already
+/// up there, and the permissions, each asked for with its reason instead of a system prompt out of
+/// nowhere.
 struct OnboardingView: View {
+    /// Makes the notch swell, to show where to look.
+    let beckon: () -> Void
     let finish: () -> Void
     @Environment(AppSettings.self) private var settings
+    @Environment(OnboardingCoach.self) private var coach
     @State private var page: Page
 
-    init(startingAt page: Page = .welcome, finish: @escaping () -> Void) {
+    init(startingAt page: Page = .welcome, beckon: @escaping () -> Void = {}, finish: @escaping () -> Void) {
         _page = State(initialValue: page)
+        self.beckon = beckon
         self.finish = finish
     }
 
@@ -47,35 +63,51 @@ struct OnboardingView: View {
                 .frame(width: 96, height: 96)
             Text(tr("欢迎使用 Ledge", "Welcome to Ledge"))
                 .font(.largeTitle.weight(.semibold))
-            Text(tr("刘海变成一座灵动岛：正在播放、音量与亮度、设备电量、麦克风和隔空投送，都在它里面。",
-                    "Your notch becomes an island: what's playing, volume and brightness, device batteries, your microphone and AirDrop all live in it."))
+            Text(tr("音乐、音量、耳机电量、麦克风，还有随手要传的文件，都收进刘海里。",
+                    "Music, volume, headphone batteries, your microphone and the files you're about to send, all in the notch."))
                 .font(.title3)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 400)
+                .frame(maxWidth: 380)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var gestures: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text(tr("几个手势", "A few gestures"))
+        VStack(alignment: .leading, spacing: 0) {
+            Label(tr("抬头试试", "Look up and try it"), systemImage: "arrow.up")
                 .font(.title.weight(.semibold))
-            GestureRow(symbol: "cursorarrow.motionlines",
-                       title: tr("指针停在刘海上，或点击它", "Rest the pointer on the notch, or click it"),
-                       detail: tr("展开灵动岛；移开指针或点击别处就收起", "Opens the island; move away or click elsewhere to close"))
-            GestureRow(symbol: "hand.draw",
-                       title: tr("在刘海上双指下拉 / 上推", "Two fingers down / up on the notch"),
-                       detail: tr("跟着手指展开或收起", "Opens or closes it under your fingers"))
-            GestureRow(symbol: "arrow.left.arrow.right",
-                       title: tr("双指左右滑", "Two fingers left or right"),
-                       detail: tr("切到上一首 / 下一首", "Previous / next track"))
-            GestureRow(symbol: "tray.and.arrow.down",
-                       title: tr("把文件、图片或链接拖向刘海", "Drag files, images or links to the notch"),
-                       detail: tr("左边松手放进暂存区，右边松手隔空投送", "Drop left to keep it in the Tray, right to AirDrop it"))
-            GestureRow(symbol: "keyboard",
-                       title: settings.islandHotKey?.displayString ?? tr("快捷键", "Shortcut"),
-                       detail: tr("随时展开 / 收起；可在设置里更改", "Opens and closes it anytime; change it in Settings"))
+            Text(tr("灵动岛已经在屏幕顶部了。做到一项，这里就打一个勾。",
+                    "The island is already at the top of your screen. Each one you do gets a check mark here."))
+                .foregroundStyle(.secondary)
+                .padding(.top, 6)
+
+            VStack(alignment: .leading, spacing: 18) {
+                TryRow(step: .opened, symbol: "cursorarrow.motionlines",
+                       title: tr("把指针停在刘海上", "Rest the pointer on the notch"),
+                       detail: tr("展开。移开，或点别处，就收起", "Opens it. Move away or click elsewhere to close"))
+                TryRow(step: .pulled, symbol: "hand.draw",
+                       title: tr("在刘海上双指下拉、上推", "Two fingers down or up on the notch"),
+                       detail: tr("跟着手指展开、收起", "Opens and closes it under your fingers"))
+                TryRow(step: .skipped, symbol: "arrow.left.arrow.right",
+                       title: tr("放着音乐时，双指左右滑", "With music on, two fingers left or right"),
+                       detail: tr("上一首、下一首", "Previous and next track"))
+                TryRow(step: .dropped, symbol: "tray.and.arrow.down",
+                       title: tr("把右边这张卡片拖到刘海", "Drag this card to the notch"),
+                       detail: tr("左半边暂存，右半边隔空投送", "Left half keeps it, right half AirDrops it")) {
+                    SampleCard()
+                }
+                TryRow(step: .shortcut, symbol: "keyboard",
+                       title: tr("按下", "Press") + " " + (settings.islandHotKey?.displayString ?? tr("快捷键", "the shortcut")),
+                       detail: tr("随时展开、收起，可在设置里更改", "Opens and closes it anytime. Change it in Settings"))
+            }
+            .padding(.top, 24)
+        }
+        .task {
+            // Once the page has settled, so the movement up there is the only one.
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            beckon()
         }
     }
 
@@ -119,21 +151,53 @@ struct OnboardingView: View {
     }
 }
 
-private struct GestureRow: View {
+/// One thing to try on the island; its symbol turns into a check mark once it has been done.
+private struct TryRow<Accessory: View>: View {
+    let step: IslandInteraction
     let symbol: String
     let title: String
     let detail: String
+    @ViewBuilder var accessory: Accessory
+    @Environment(OnboardingCoach.self) private var coach
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: symbol)
+        let isDone = coach.tried.contains(step)
+        HStack(spacing: 14) {
+            Image(systemName: isDone ? "checkmark.circle.fill" : symbol)
                 .font(.title2)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(isDone ? Color.green : Color.secondary)
+                .contentTransition(.symbolEffect(.replace))
                 .frame(width: 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline)
                 Text(detail).foregroundStyle(.secondary)
             }
+            Spacer(minLength: 0)
+            accessory
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(isDone ? tr("已完成", "Done") : "")
+    }
+}
+
+extension TryRow where Accessory == EmptyView {
+    init(step: IslandInteraction, symbol: String, title: String, detail: String) {
+        self.init(step: step, symbol: symbol, title: title, detail: detail) { EmptyView() }
+    }
+}
+
+/// Something harmless to drag to the notch: a link to Ledge's own page.
+private struct SampleCard: View {
+    private static let link = URL(string: "https://github.com/fancyecho/Ledge")!
+
+    var body: some View {
+        Label(tr("拖我", "Drag me"), systemImage: "link")
+            .font(.callout.weight(.medium))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(.rect)
+            .onDrag { NSItemProvider(object: Self.link as NSURL) }
+            .accessibilityHint(tr("拖到屏幕顶部的刘海", "Drag to the notch at the top of the screen"))
     }
 }

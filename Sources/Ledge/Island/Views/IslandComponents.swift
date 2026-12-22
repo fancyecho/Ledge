@@ -18,10 +18,7 @@ struct ArtworkView: View {
                     .aspectRatio(contentMode: .fill)
                     .transition(.opacity)
             } else if let icon = media.sourceIcon {
-                Image(nsImage: icon)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .padding(size * 0.06)
+                AppIconArtwork(icon: icon)
             } else {
                 shape.fill(Color.white.opacity(0.09))
                 Image(systemName: "music.note")
@@ -41,12 +38,28 @@ struct ArtworkView: View {
     }
 }
 
+/// An app's icon standing in for artwork. Icons come with a clear margin around their rounded square;
+/// enlarging past it lets the square itself fill the artwork's shape instead of sitting in a frame.
+struct AppIconArtwork: View {
+    let icon: NSImage
+
+    var body: some View {
+        Image(nsImage: icon)
+            .resizable()
+            .interpolation(.high)
+            .aspectRatio(contentMode: .fit)
+            // macOS icons draw an 824-point body on a 1024-point canvas; a hair more hides its edge.
+            .scaleEffect(1024 / 824 * 1.02)
+    }
+}
+
 /// Six-bar audio waveform:
 /// - Exact Retina pixel alignment (`barWidth: 2.0pt` = 4px, `spacing: 1.5pt` = 3px) so every bar
 ///   renders with razor-sharp uniform thickness (zero subpixel "粗粗细细" aliasing).
 /// - A soft tint taken from the artwork, light enough to read on black.
 /// - Driven by 1024-pt AGC FFT when real-time mode is enabled & authorized, settling cleanly to
 ///   dots on silence or mute; falls back to 0%-CPU CoreAnimation keyframes when off.
+/// - With Reduce Motion on, a still waveform while playing and dots while paused.
 struct EqualizerBars: View {
     let isPlaying: Bool
     var tint: Color = .white
@@ -57,13 +70,14 @@ struct EqualizerBars: View {
     @Environment(AudioSpectrumTap.self) private var spectrum
     @Environment(SystemVolume.self) private var volume
     @AppStorage(Pref.islandRealTimeSpectrum) private var realTimeEnabled = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Center-weighted brightness so the shape reads as a waveform, not a bar chart.
     private static let opacities: [Double] = [0.74, 0.90, 1.0, 1.0, 0.90, 0.74]
 
     var body: some View {
         let totalWidth = CGFloat(barCount) * barWidth + CGFloat(max(barCount - 1, 0)) * spacing
-        let useLiveFFT = realTimeEnabled && spectrum.isReceivingRealAudio
+        let useLiveFFT = realTimeEnabled && spectrum.isReceivingRealAudio && !reduceMotion
         let barColor = Self.appleTint(from: tint)
 
         Group {
@@ -86,6 +100,7 @@ struct EqualizerBars: View {
             } else {
                 EqualizerLayers(
                     isPlaying: isPlaying && !volume.isSilent,
+                    isStill: reduceMotion,
                     color: NSColor(barColor),
                     barCount: barCount,
                     barWidth: barWidth,
@@ -115,6 +130,7 @@ struct EqualizerBars: View {
 /// Runs as Core Animation keyframes so the window server animates them at full refresh rate with ~0% CPU.
 private struct EqualizerLayers: NSViewRepresentable {
     let isPlaying: Bool
+    let isStill: Bool
     let color: NSColor
     let barCount: Int
     let barWidth: CGFloat
@@ -125,7 +141,7 @@ private struct EqualizerLayers: NSViewRepresentable {
     }
 
     func updateNSView(_ view: EqualizerNSView, context: Context) {
-        view.update(isPlaying: isPlaying, color: color)
+        view.update(isPlaying: isPlaying, isStill: isStill, color: color)
     }
 }
 
@@ -135,7 +151,17 @@ final class EqualizerNSView: NSView {
     private let bars: [CALayer]
     private let barWidth: CGFloat
     private var isPlaying = false
+    private var isStill = false
     private var color: NSColor?
+
+    private var isDancing: Bool { isPlaying && !isStill }
+
+    /// Heights without the dance: dots when paused, a still waveform when playing with Reduce Motion.
+    private func restingHeight(_ index: Int) -> CGFloat {
+        guard isPlaying, isStill else { return barWidth }
+        let profile: [CGFloat] = [0.34, 0.62, 0.94, 0.72, 0.52, 0.28]
+        return max(barWidth, (bounds.height * profile[index % profile.count] * 2).rounded() / 2)
+    }
 
     init(barCount: Int, barWidth: CGFloat, spacing: CGFloat) {
         self.barWidth = barWidth
@@ -158,15 +184,15 @@ final class EqualizerNSView: NSView {
         super.setFrameSize(newSize)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for bar in bars {
+        for (index, bar) in bars.enumerated() {
             bar.position.y = bounds.midY
-            if !isPlaying { bar.bounds.size.height = barWidth }
+            if !isDancing { bar.bounds.size.height = restingHeight(index) }
         }
         CATransaction.commit()
-        if isPlaying { startDancing() }
+        if isDancing { startDancing() }
     }
 
-    func update(isPlaying playing: Bool, color newColor: NSColor) {
+    func update(isPlaying playing: Bool, isStill still: Bool, color newColor: NSColor) {
         if newColor != color {
             color = newColor
             let cg = newColor.cgColor
@@ -175,9 +201,10 @@ final class EqualizerNSView: NSView {
             bars.forEach { $0.backgroundColor = cg }
             CATransaction.commit()
         }
-        guard playing != isPlaying else { return }
+        guard playing != isPlaying || still != isStill else { return }
         isPlaying = playing
-        if playing {
+        isStill = still
+        if isDancing {
             startDancing()
         } else {
             CATransaction.begin()
@@ -190,7 +217,7 @@ final class EqualizerNSView: NSView {
             CATransaction.begin()
             CATransaction.setAnimationDuration(0.28)
             CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
-            bars.forEach { $0.bounds.size.height = barWidth }
+            for (index, bar) in bars.enumerated() { bar.bounds.size.height = restingHeight(index) }
             CATransaction.commit()
         }
     }
@@ -234,16 +261,19 @@ struct MicStatusButton: View {
 
     var body: some View {
         let devices = microphone.deviceNames.joined(separator: "、")
+        let diameter: CGFloat = compact ? 18 : 22
         Button(action: action) {
             Image(systemName: isMuted ? "mic.slash.fill" : "mic.fill")
                 .font(.system(size: compact ? 10 : 12, weight: .semibold))
                 .foregroundStyle(isMuted ? Color.red.opacity(0.92) : Color.orange)
                 .contentTransition(.symbolEffect(.replace))
-                .frame(width: compact ? 18 : 22, height: compact ? 18 : 22)
+                .frame(width: diameter, height: diameter)
                 .background(
                     Circle().fill((isMuted ? Color.red : Color.orange).opacity(hovering ? 0.28 : 0.16))
                 )
-                .contentShape(.circle)
+                // Hovering opens the island under the pointer and shifts this button a few points;
+                // the target reaches past the circle so a click already on its way still lands.
+                .contentShape(Circle().inset(by: -5))
         }
         .buttonStyle(PressScaleStyle())
         .onHover { hovering = $0 }
@@ -263,6 +293,7 @@ struct MarqueeText: View {
 
     @State private var textWidth: CGFloat = 0
     @State private var startedAt = Date.now
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let gap: CGFloat = 34
     private static let speed: Double = 26
@@ -277,15 +308,20 @@ struct MarqueeText: View {
             .overlay(alignment: .leading) {
                 GeometryReader { proxy in
                     let overflows = textWidth > proxy.size.width + 1
-                    TimelineView(.animation(paused: !overflows)) { context in
-                        HStack(spacing: Self.gap) {
-                            label
-                            if overflows { label }
+                    if overflows, reduceMotion {
+                        Text(text).font(font).lineLimit(1).frame(width: proxy.size.width, alignment: .leading)
+                    } else {
+                        TimelineView(.animation(paused: !overflows)) { context in
+                            let shift = overflows ? offset(at: context.date) : 0
+                            HStack(spacing: Self.gap) {
+                                label
+                                if overflows { label }
+                            }
+                            .offset(x: -shift)
+                            .frame(width: proxy.size.width, alignment: .leading)
+                            .mask(fade(leading: min(shift, textWidth + Self.gap - shift, 6), trailing: overflows ? 14 : 0))
                         }
-                        .offset(x: overflows ? -offset(at: context.date) : 0)
                     }
-                    .frame(width: proxy.size.width, alignment: .leading)
-                    .mask(fade(enabled: overflows))
                 }
             }
             .background(label.hidden().onGeometryChange(for: CGFloat.self) { $0.size.width } action: { textWidth = $0 })
@@ -304,13 +340,14 @@ struct MarqueeText: View {
         return t < Self.pause ? 0 : CGFloat((t - Self.pause) * Self.speed)
     }
 
-    private func fade(enabled: Bool) -> some View {
+    /// The leading edge fades only once text has scrolled past it, so the first letter starts whole.
+    private func fade(leading: CGFloat, trailing: CGFloat) -> some View {
         HStack(spacing: 0) {
             LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-                .frame(width: enabled ? 5 : 0)
+                .frame(width: leading)
             Rectangle()
             LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                .frame(width: enabled ? 14 : 0)
+                .frame(width: trailing)
         }
     }
 }
@@ -322,7 +359,7 @@ struct LevelIcon: View {
 
     var body: some View {
         icon
-            .font(.island(.headline, weight: .semibold))
+            .font(.islandGlyph())
             .foregroundStyle(.ink(hud.isSilent ? .quaternary : .primary))
             .contentTransition(.symbolEffect(.replace))
             .frame(width: 20)
@@ -354,6 +391,8 @@ struct LevelBar: View {
     var onEditingChanged: ((Bool) -> Void)?
 
     @AppStorage(Pref.hudColorful) private var colorful = false
+    /// Not there for the preview in Settings.
+    @Environment(IslandModel.self) private var model: IslandModel?
     @State private var hovering = false
     @State private var dragging = false
     @State private var overdrag: CGFloat = 0
@@ -396,6 +435,7 @@ struct LevelBar: View {
                     .onChanged { drag in
                         if !dragging { onEditingChanged?(true) }
                         dragging = true
+                        model?.isAdjusting = true
                         let raw = drag.location.x / max(width, 1)
                         let clamped = min(max(raw, 0), 1)
                         onChange?(clamped)
@@ -414,6 +454,7 @@ struct LevelBar: View {
                     }
                     .onEnded { _ in
                         dragging = false
+                        model?.isAdjusting = false
                         onEditingChanged?(false)
                         if overdrag != 0 {
                             withAnimation(IslandMotion.stretch) { overdrag = 0 }

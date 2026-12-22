@@ -155,14 +155,29 @@ nonisolated enum DeviceSymbol {
         }
     }
 
-    /// "Alice's AirPods Pro" → "AirPods Pro": in the narrow wings the model says more than the owner,
-    /// who is nearly always you.
+    /// "Alice's AirPods Pro" → "AirPods Pro", "MacBook Air扬声器" → "MacBook Air": beside the notch the
+    /// model says more than the owner, who is nearly always you, and the symbol already shows what
+    /// kind of thing it is.
     static func shortName(_ name: String) -> String {
         for separator in ["’s ", "'s ", "的"] {
             guard let range = name.range(of: separator) else { continue }
             let rest = name[range.upperBound...].trimmingCharacters(in: .whitespaces)
             // Only when what's left is a model, not the second half of a name.
-            if rest.count >= 3, look(forName: rest) != nil { return rest }
+            if rest.count >= 3, look(forName: rest) != nil { return withoutFixture(rest) }
+        }
+        return withoutFixture(name)
+    }
+
+    /// A Mac's own speakers and microphone, or a keyboard's extras, named after the thing they're in.
+    private static func withoutFixture(_ name: String) -> String {
+        let lowered = name.lowercased()
+        if let extras = name.range(of: " with "), lowered.hasPrefix("magic ") {
+            return String(name[..<extras.lowerBound])
+        }
+        guard ["macbook", "imac", "mac mini", "mac studio", "mac pro"].contains(where: lowered.hasPrefix) else { return name }
+        for part in ["扬声器", "麦克风", " speakers", " microphone"] where lowered.hasSuffix(part) {
+            let model = name.dropLast(part.count).trimmingCharacters(in: .whitespaces)
+            if model.count >= 4 { return model }
         }
         return name
     }

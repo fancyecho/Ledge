@@ -56,6 +56,12 @@ final class IslandController {
     /// Shared with the app so stashed items outlive the island being switched off.
     let tray = TrayStore.shared
     var onOpenSettings: ((SettingsTab) -> Void)?
+    /// Something the first-run guide asks to try just happened.
+    var onInteraction: ((IslandInteraction) -> Void)?
+
+    /// Where the pointer is and which buttons are down; tests steer the island through these.
+    var pointerLocation: () -> NSPoint = { NSEvent.mouseLocation }
+    var pressedButtons: () -> Int = { NSEvent.pressedMouseButtons }
 
     private let panel = IslandPanel()
     private let keyTap = MediaKeyTap()
@@ -103,6 +109,7 @@ final class IslandController {
     private var trustTask: Task<Void, Never>?
     private var dropTask: Task<Void, Never>?
     private var pausedAt: Date?
+    private var timelineTask: Task<Void, Never>?
     private var feedbackSound: NSSound?
 
     init() {
@@ -125,12 +132,18 @@ final class IslandController {
         panel.contentView = NSView.container(for: hosting)
         panel.appearance = NSAppearance(named: .darkAqua)
 
-        model.expandHandler = { [weak self] in self?.expand() }
+        model.expandHandler = { [weak self] in
+            self?.expand()
+            self?.onInteraction?(.opened)
+        }
         model.levelHandler = { [weak self] kind, value in self?.setLevel(kind, to: value) }
         model.levelBoundHandler = { [weak self] overtravel in self?.setEdgeStretch(overtravel) }
         model.settingsHandler = { [weak self] tab in self?.onOpenSettings?(tab) }
         model.dropHandler = { [weak self] in self?.dropped() ?? false }
         model.shareHandler = { [weak self] source in self?.share(from: source) }
+        model.stashHandler = { [weak self] source in self?.stash(from: source) }
+        model.bannerActionHandler = { [weak self] in self?.performBannerAction() }
+        model.trayDragHandler = { [weak self] in self?.dragWatcher.ignoreCurrentDrag() }
         model.shareParcelHandler = { [weak self] parcel in self?.shareDirect(parcel) }
         model.micToggleHandler = { [weak self] in self?.toggleMicMute() }
 
@@ -196,7 +209,7 @@ final class IslandController {
         setNavigationKeys(active: false)
         keyTap.stop()
         dragWatcher.stop()
-        for task in [dwellTask, collapseTask, watchTask, bannerTask, queueTask, inlineTask, routeTask, lingerTask, trustTask, unlockTask, stretchTask, dropTask] {
+        for task in [dwellTask, collapseTask, watchTask, bannerTask, queueTask, inlineTask, routeTask, lingerTask, trustTask, unlockTask, stretchTask, dropTask, timelineTask] {
             task?.cancel()
         }
         volume.stop()
@@ -244,6 +257,7 @@ final class IslandController {
             expand()
             if fromKeyboard, model.isExpanded { setNavigationKeys(active: true) }
         }
+        if fromKeyboard { onInteraction?(.shortcut) }
     }
 
     private func setNavigationKeys(active: Bool) {
@@ -399,6 +413,18 @@ final class IslandController {
             }
             self.present(next.banner, for: .seconds(next.seconds))
         }
+    }
+
+    /// What the button on the current banner stands for.
+    private func performBannerAction() {
+        switch model.banner {
+        case .update: onOpenSettings?(.general)
+        case .accessibilityLost: Permission.accessibility.openSettings()
+        default: return
+        }
+        Haptics.soft()
+        bannerTask?.cancel()
+        dismissBanner()
     }
 
     /// Mentions a new version once, when the island is free to; otherwise the next check tries again.
@@ -569,6 +595,7 @@ final class IslandController {
         } else if pausedAt == nil {
             pausedAt = .now
         }
+        updateTimeline()
         let lingering = pausedAt.map { Date.now.timeIntervalSince($0) < Self.pauseLinger } ?? false
         let playing = hasTrack && (media.isPlaying || lingering)
         let micActive = preferences.micMonitor && microphone.isActive && !model.isLocked
@@ -609,6 +636,25 @@ final class IslandController {
                 try? await Task.sleep(for: .seconds(max(remaining, 0) + 0.1))
                 guard !Task.isCancelled else { return }
                 self?.updateLiveActivity()
+            }
+        }
+    }
+
+    /// Whether the player has a progress row. A new track's length often arrives a beat after its
+    /// name, so the row only goes away once the length has stayed unknown for a moment.
+    private func updateTimeline() {
+        if media.track == nil || media.duration > 0 {
+            timelineTask?.cancel()
+            timelineTask = nil
+            guard !model.hasTimeline else { return }
+            withAnimation(IslandMotion.open) { model.hasTimeline = true }
+        } else if model.hasTimeline, timelineTask == nil {
+            timelineTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1.2))
+                guard let self, !Task.isCancelled else { return }
+                self.timelineTask = nil
+                guard self.media.track != nil, self.media.duration <= 0 else { return }
+                withAnimation(IslandMotion.close) { self.model.hasTimeline = false }
             }
         }
     }
@@ -761,12 +807,12 @@ final class IslandController {
     }
 
     private func handleOutsideClick() {
-        guard model.isExpanded, !ownMenuOpen, !hitRect.contains(NSEvent.mouseLocation) else { return }
+        guard model.isExpanded, !ownMenuOpen, !hitRect.contains(pointerLocation()) else { return }
         collapse()
     }
 
-    private func refreshPointer(byMoving: Bool = false) {
-        let mouse = NSEvent.mouseLocation
+    func refreshPointer(byMoving: Bool = false) {
+        let mouse = pointerLocation()
         if byMoving, preferences.display == .pointer, !model.isExpanded, model.drop == nil, model.banner == nil,
            !NSMouseInRect(mouse, model.geometry.screenFrame, false), let screen = NotchGeometry.screen(containing: mouse) {
             moveIsland(to: screen)
@@ -774,7 +820,11 @@ final class IslandController {
         let speed = byMoving ? pointerVelocity.sample(point: mouse, at: ProcessInfo.processInfo.systemUptime) : 0
         // While full-screen suppressed (and not showing a banner or expanded), let all clicks pass straight through.
         let suppressedIdle = model.isFullScreenSuppressed && !model.isExpanded && model.banner == nil && model.drop == nil
-        let overIsland = !suppressedIdle && hitRect.contains(mouse)
+        // Dragging a bar holds the island: the pointer wanders off it all the time while scrubbing,
+        // and closing then would drop the drag. The button is checked too, in case the bar went away
+        // before it could report the end.
+        let isAdjusting = model.isAdjusting && pressedButtons() & 1 != 0
+        let overIsland = isAdjusting || (!suppressedIdle && hitRect.contains(mouse))
         if panel.ignoresMouseEvents == overIsland { panel.ignoresMouseEvents = !overIsland }
 
         if overIsland != model.isHovering {
@@ -801,8 +851,7 @@ final class IslandController {
     private func pointerEntered(byMoving: Bool, speed: CGFloat) {
         collapseTask?.cancel()
         startWatching()
-        guard byMoving, preferences.hoverToExpand, !model.isExpanded,
-              !model.isFullScreenSuppressed, model.banner?.kind != .level else { return }
+        guard byMoving, preferences.hoverToExpand, model.opensOnHover else { return }
         if speed > PointerVelocity.fastThreshold {
             awaitingHoverSlowdown = true
             dwellTask?.cancel()
@@ -816,8 +865,10 @@ final class IslandController {
         dwellTask?.cancel()
         dwellTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(delayMs))
-            guard let self, !Task.isCancelled, self.model.isHovering, NSEvent.pressedMouseButtons == 0 else { return }
+            // Asked again now: a banner with a button may have come up in the meantime.
+            guard let self, !Task.isCancelled, self.model.isHovering, self.model.opensOnHover, self.pressedButtons() == 0 else { return }
             self.expand()
+            self.onInteraction?(.opened)
         }
     }
 
@@ -925,7 +976,9 @@ final class IslandController {
         switch swipe.axis {
         case .vertical:
             let velocity = swipe.releaseVelocity
-            if swipe.endsOpen(cancelled: cancelled) {
+            let opens = swipe.endsOpen(cancelled: cancelled)
+            if opens != swipe.startedExpanded { onInteraction?(.pulled) }
+            if opens {
                 expand(velocity: max(velocity, 0))
             } else {
                 collapse(velocity: max(-velocity, 0))
@@ -935,6 +988,7 @@ final class IslandController {
             if !cancelled, !gesturePassesThrough, swipe.isSkipArmed, media.track != nil {
                 media.send(swipe.skipProgress < 0 ? .next : .previous)
                 Haptics.confirm()
+                onInteraction?(.skipped)
             }
             withAnimation(IslandMotion.stretch) { model.mediaNudge = 0 }
 
@@ -1050,6 +1104,7 @@ final class IslandController {
         }
         dropTask?.cancel()
         Haptics.confirm()
+        onInteraction?(.dropped)
 
         if session.target == .tray {
             let count = tray.stash(parcel)
@@ -1080,25 +1135,42 @@ final class IslandController {
     }
 
     private func share(from source: ShareSource) {
+        parcel(from: source, prompt: tr("隔空投送", "AirDrop"),
+               message: tr("选择要隔空投送的文件。也可以直接把文件拖到刘海右侧。", "Choose what to AirDrop. You can also drag files onto the right half of the notch.")) { [weak self] parcel in
+            if let parcel {
+                self?.send(parcel)
+            } else {
+                self?.present(.airDrop(.failed), for: .seconds(2.4))
+            }
+        }
+    }
+
+    private func stash(from source: ShareSource) {
+        parcel(from: source, prompt: tr("放入暂存区", "Add to Tray"),
+               message: tr("选择要暂存的文件。也可以直接把文件拖到刘海左侧。", "Choose what to keep in the Tray. You can also drag files onto the left half of the notch.")) { [weak self] parcel in
+            guard let self, let parcel else { return }
+            Haptics.confirm()
+            self.present(.tray(count: self.tray.stash(parcel)), for: .seconds(2.0))
+        }
+    }
+
+    /// Reads the clipboard, or asks for files. Cancelling the panel calls nothing.
+    private func parcel(from source: ShareSource, prompt: String, message: String, then use: @escaping (ShareParcel?) -> Void) {
         collapse()
         switch source {
         case .clipboard:
-            guard let parcel = ShareParcel.read(.general, readingAddresses: true) else {
-                present(.airDrop(.failed), for: .seconds(2.4))
-                return
-            }
-            send(parcel)
+            use(ShareParcel.read(.general, readingAddresses: true))
         case .chooseFiles:
             let panel = NSOpenPanel()
             panel.allowsMultipleSelection = true
             panel.canChooseDirectories = true
-            panel.prompt = tr("隔空投送", "AirDrop")
-            panel.message = tr("选择要隔空投送的文件。也可以直接把文件拖到刘海。", "Choose what to AirDrop. You can also drag files straight onto the notch.")
+            panel.prompt = prompt
+            panel.message = message
             NSApp.activate()
-            panel.begin { [weak self] response in
+            panel.begin { response in
                 guard response == .OK else { return }
                 let urls = panel.urls
-                MainActor.assumeIsolated { self?.send(ShareParcel(kind: .files, items: urls, fileURLs: urls)) }
+                MainActor.assumeIsolated { use(ShareParcel(kind: .files, items: urls, fileURLs: urls)) }
             }
         }
     }
@@ -1127,6 +1199,18 @@ final class IslandController {
             bannerTask?.cancel()
             withAnimation(IslandMotion.close) { model.banner = nil }
             refreshPointer()
+        }
+    }
+
+    /// A small swell of the notch, twice, to draw the eye up to it from the first-run guide.
+    func beckon() {
+        Task { [weak self] in
+            for _ in 0..<2 {
+                withAnimation(IslandMotion.hover) { self?.model.isBeckoning = true }
+                try? await Task.sleep(for: .milliseconds(320))
+                withAnimation(IslandMotion.stretch) { self?.model.isBeckoning = false }
+                try? await Task.sleep(for: .milliseconds(260))
+            }
         }
     }
 

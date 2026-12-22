@@ -26,7 +26,7 @@ enum SettingsTab: Int, CaseIterable {
     /// Each page as tall as its content needs, so Help isn't mostly empty and Island scrolls less.
     var pageHeight: CGFloat {
         switch self {
-        case .general: 640
+        case .general: 700
         case .island: 660
         case .help: 640
         }
@@ -75,6 +75,7 @@ private struct GeneralPane: View {
     @Environment(AppSettings.self) private var settings
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
+    @AppStorage(Pref.showsMenuBarIcon) private var showsMenuBarIcon = true
 
     var body: some View {
         @Bindable var settings = settings
@@ -85,13 +86,15 @@ private struct GeneralPane: View {
                     Text("中文").tag(AppLanguage.chinese)
                     Text("English").tag(AppLanguage.english)
                 }
-            }
-
-            Section(tr("启动", "Launch")) {
                 Toggle(tr("登录时启动", "Launch at login"), isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, enabled in updateLoginItem(enabled) }
                 if let loginError {
                     Text(loginError).font(.caption).foregroundStyle(.red)
+                }
+                Toggle(isOn: $showsMenuBarIcon) {
+                    SettingLabel(tr("在菜单栏显示图标", "Show the menu bar icon"),
+                                 tr("隐藏后，右键点刘海，或再次打开 Ledge，就能回到设置",
+                                    "When hidden, right-click the notch or open Ledge again to get back to Settings"))
                 }
             }
 
@@ -156,29 +159,27 @@ private struct IslandPane: View {
                         Text(tr("跟随指针", "Follow Pointer")).tag(IslandDisplay.pointer)
                     } label: {
                         SettingLabel(tr("显示在", "Show on"),
-                                     tr("自动会优先选有刘海的屏幕。没有刘海的屏幕上，灵动岛空闲时隐身，指针移到菜单栏正中即可唤出",
-                                        "Automatic prefers the notched screen. Without a notch the island hides while idle; move the pointer to the middle of the menu bar to call it up"))
+                                     tr("没有刘海的屏幕上，把指针移到菜单栏正中即可唤出",
+                                        "On a screen without a notch, move the pointer to the middle of the menu bar to call it up"))
                     }
                     Toggle(isOn: $hoverToExpand) {
                         SettingLabel(tr("悬停时展开", "Expand on hover"),
-                                     tr("指针减速停在刘海上时展开，快速划过时不误触",
-                                        "Opens when the pointer slows over the notch; fast passes are ignored"))
+                                     tr("快速划过菜单栏时不会展开", "Passing quickly over the menu bar won't open it"))
                     }
                     Toggle(isOn: $avoidFullScreen) {
-                        SettingLabel(tr("全屏应用与视频自动避让", "Auto-hide in full-screen apps & videos"),
-                                     tr("看电影或全屏工作时隐藏常驻态与悬停展开，仅保留音量/亮度提示与快捷键",
-                                        "Hides live wings and hover expansion in full-screen spaces while keeping HUDs & shortcuts"))
+                        SettingLabel(tr("全屏时隐藏", "Hide in full screen"),
+                                     tr("看视频或全屏工作时让开，音量、亮度提示和快捷键照常",
+                                        "Steps aside for videos and full-screen apps. Volume, brightness and the shortcut still work"))
                     }
                     Toggle(isOn: $haptics) {
-                        SettingLabel(tr("轻微触控板反馈", "Subtle haptic feedback"),
-                                     tr("在手势越过阈值、边界回弹、按钮点按时提供克制的触感",
-                                        "Gentle tactile ticks on gesture thresholds, edge bounds, and controls"))
+                        SettingLabel(tr("触控板震动", "Trackpad haptics"),
+                                     tr("展开、切歌、音量调到尽头时轻轻一震", "A light tap when it opens, a track changes, or the volume hits its limit"))
                     }
                 }
             }
 
             if enabled {
-                Section(tr("媒体与歌词", "Media & lyrics")) {
+                Section(tr("音乐", "Music")) {
                     Toggle(tr("正在播放", "Now Playing"), isOn: $nowPlaying)
                     if nowPlaying {
                         NowPlayingHealthRow()
@@ -186,48 +187,44 @@ private struct IslandPane: View {
                             get: { avoidFullScreen || hideNowPlayingInFullScreen },
                             set: { hideNowPlayingInFullScreen = $0 }
                         )) {
-                            SettingLabel(tr("全屏时隐藏正在播放", "Hide Now Playing in full screen"),
+                            SettingLabel(tr("全屏时只隐藏音乐", "Hide only the music in full screen"),
                                          avoidFullScreen
-                                            ? tr("「全屏应用与视频自动避让」已开启，全屏时整个常驻态都会隐藏",
-                                                 "Already covered: \"Auto-hide in full-screen apps & videos\" hides all the wings in full screen")
-                                            : tr("全屏看视频或工作时，刘海两侧不显示封面、波形和歌词，也不弹切歌提示；音量、麦克风等提示照常，展开仍可控制播放",
-                                                 "In full screen, no artwork, waveform, lyrics or track banners beside the notch; volume, mic and other alerts still show, and opening the island still controls playback"))
+                                            ? tr("「全屏时隐藏」已开启，整个岛都会让开", "\"Hide in full screen\" is on, so the whole island steps aside")
+                                            : tr("封面、波形、歌词和切歌提示不出现，其他提示照常", "No artwork, waveform, lyrics or track banners; everything else still shows"))
                         }
                         .disabled(avoidFullScreen)
                         Toggle(isOn: $realTimeSpectrum) {
-                            SettingLabel(tr("真实音频实时律动（FFT）", "Real-time audio spectrum (FFT)"),
-                                         tr("使用系统音频捕获让频谱随真实节拍跳动（需在隐私设置允许「系统音频录制」；关闭则零 CPU 省电运行）",
-                                            "Drives equalizer bars from real system audio (requires System Audio Recording access; off uses 0%-CPU keyframes)"))
+                            SettingLabel(tr("波形跟随音乐", "Waveform follows the music"),
+                                         tr("需要「系统录音」权限。关闭时播放预设动画，更省电",
+                                            "Needs System Audio Recording access. When off, a preset animation plays, which uses less power"))
                         }
                         if realTimeSpectrum {
                             SpectrumStatusRow()
                         }
                         Toggle(isOn: $lyrics) {
-                            SettingLabel(tr("单行实时歌词", "Single-line live lyrics"),
-                                         tr("播放有同步歌词的歌曲时，在刘海下沿克制地展示当前一句歌词（通过 LRCLIB 获取）",
-                                            "Shows a restrained synced lyric line tucked beneath the notch when available via LRCLIB"))
+                            SettingLabel(tr("歌词", "Lyrics"),
+                                         tr("在刘海下方显示当前这一句。会把歌曲信息发给 LRCLIB 查询歌词",
+                                            "Shows the current line below the notch. Looks lyrics up on LRCLIB by song details"))
                         }
                     }
                 }
 
-                Section(tr("系统状态与隐私", "System status & privacy")) {
+                Section(tr("提示", "Alerts")) {
                     Toggle(isOn: $micMonitor) {
-                        SettingLabel(tr("会议麦克风指示与一键静音", "Microphone indicator & one-click mute"),
-                                     tr("通话或录音时在刘海显示橙色麦克风，点一下静音所有正在使用的麦克风",
-                                        "Shows an orange mic indicator during calls; click to mute every microphone in use"))
+                        SettingLabel(tr("麦克风", "Microphone"),
+                                     tr("通话或录音时显示，点一下就静音所有正在使用的麦克风",
+                                        "Shows during calls and recordings. Click it to mute every microphone in use"))
                     }
-                    Toggle(tr("蓝牙设备与音频输出", "Bluetooth devices & audio output"), isOn: $devices)
+                    Toggle(tr("蓝牙设备与声音输出", "Bluetooth devices & sound output"), isOn: $devices)
                     Toggle(tr("充电与电量", "Charging & battery"), isOn: $battery)
                 }
 
-                Section {
+                Section(tr("拖放", "Drag & drop")) {
                     Toggle(isOn: $airDrop) {
-                        SettingLabel(tr("刘海暂存区与隔空投送", "Tray & AirDrop at the notch"),
-                                     tr("拖文件、图片或链接向刘海靠近时展开双落点：左侧松手暂存（随时拖出到其他 App），右侧松手立刻隔空投送。",
-                                        "Drag files, images or links toward the notch: drop on the left to keep them in the Tray, on the right to AirDrop them."))
+                        SettingLabel(tr("暂存区与隔空投送", "Tray & AirDrop"),
+                                     tr("把文件、图片或链接拖向刘海：左边暂存，右边隔空投送",
+                                        "Drag files, images or links to the notch: left keeps them, right AirDrops them"))
                     }
-                } header: {
-                    Text(tr("暂存与隔空投送", "Tray & AirDrop"))
                 }
 
                 Section(tr("音量与亮度", "Volume & brightness")) {
@@ -237,10 +234,7 @@ private struct IslandPane: View {
                             HUDPreview()
                         }
                         AccessibilityRow()
-                        Picker(tr("进度条样式", "Bar style"), selection: $hudColorful) {
-                            Text(tr("纯净单色（推荐）", "Clean monochrome (Recommended)")).tag(false)
-                            Text(tr("随音量变色", "Color by level")).tag(true)
-                        }
+                        Toggle(tr("音量越高颜色越暖", "Warmer color at higher volume"), isOn: $hudColorful)
                         Toggle(tr("显示百分比", "Show percentage"), isOn: $hudShowsValue)
                         Picker(tr("停留时间", "Stays for"), selection: $hudDuration) {
                             Text(tr("短", "Short")).tag(1.0)
@@ -261,27 +255,27 @@ private struct HelpPane: View {
 
     var body: some View {
         Form {
-            Section(tr("跟手交互与手势", "Direct gestures & controls")) {
+            Section(tr("手势", "Gestures")) {
                 ReferenceRow(example: tr("在刘海上双指上下拉", "Two-finger drag down / up on the notch"),
-                             meaning: tr("实时跟手展开 / 收起", "Interactive morph open / close"))
+                             meaning: tr("展开 / 收起", "Open / close"))
                 ReferenceRow(example: tr("在刘海上双指左右拖", "Two-finger swipe left / right on the notch"),
-                             meaning: tr("跟手切上一首 / 下一首", "Interactive previous / next track"))
+                             meaning: tr("上一首 / 下一首", "Previous / next track"))
                 ReferenceRow(example: tr("指针轻停在刘海上 · 或点击刘海", "Rest pointer on the notch · or click"),
                              meaning: tr("展开灵动岛", "Open the island"))
                 ReferenceRow(example: settings.islandHotKey?.displayString ?? tr("在通用中设置", "Set in General"),
                              meaning: tr("快捷键展开 / 收起", "Shortcut to toggle"))
                 ReferenceRow(example: tr("Esc · 空格 · ← →", "Esc · Space · ← →"),
                              meaning: tr("快捷键打开后：收起 · 播放暂停 · 切歌", "After the shortcut: close · play/pause · tracks"))
-                ReferenceRow(example: tr("拖动音量或亮度条", "Drag the volume or brightness bar"),
-                             meaning: tr("直接精细调节（边界弹性回弹）", "Adjust directly with rubber-band bounds"))
+                ReferenceRow(example: tr("拖动提示里的长条", "Drag the bar in the alert"),
+                             meaning: tr("调节音量、亮度", "Adjust volume or brightness"))
             }
 
-            Section(tr("暂存区、隔空投送与麦克风", "Tray, AirDrop & Microphone")) {
+            Section(tr("暂存、投送与麦克风", "Tray, AirDrop & microphone")) {
                 ReferenceRow(example: tr("拖到刘海左侧松手", "Drop on the left half of the notch"),
-                             meaning: tr("暂存文件/图片/链接（展开可拖出或点按复制）", "Keep it in the Tray (drag out or click to copy)"))
+                             meaning: tr("暂存，之后拖出或点按复制", "Keep it, then drag out or click to copy"))
                 ReferenceRow(example: tr("拖到刘海右侧松手", "Drop on the right half of the notch"),
-                             meaning: tr("立刻隔空投送", "AirDrop immediately"))
-                ReferenceRow(example: tr("通话时点击刘海橙色麦克风图标", "Click the orange mic icon during a call"),
+                             meaning: tr("隔空投送", "AirDrop it"))
+                ReferenceRow(example: tr("通话时点击刘海上的麦克风", "Click the microphone during a call"),
                              meaning: tr("静音 / 取消静音所有正在使用的麦克风", "Mute / unmute every microphone in use"))
             }
 
@@ -295,7 +289,7 @@ private struct HelpPane: View {
                 ReferenceRow(example: tr("右键点击刘海", "Right-click the notch"),
                              meaning: tr("播放控制、麦克风静音与设置", "Playback, mic mute & settings"))
                 ReferenceRow(example: tr("锁屏状态", "Lock screen"),
-                             meaning: tr("保留锁头与播放控制，隐藏隐私内容", "Padlock & playback only; private items hidden"))
+                             meaning: tr("只留播放控制，不显示暂存内容", "Playback only; the Tray stays hidden"))
             }
         }
     }
@@ -334,7 +328,7 @@ private struct HUDPreview: View {
                 .frame(width: showsValue ? 52 : 76)
             if showsValue {
                 Text("\(Int((value * 100).rounded()))")
-                    .font(.island(.footnote, weight: .semibold, design: .rounded).monospacedDigit())
+                    .font(.island(.small, weight: .semibold, design: .rounded).monospacedDigit())
                     .foregroundStyle(.ink(.secondary))
                     .frame(width: 22, alignment: .trailing)
             }

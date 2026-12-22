@@ -51,7 +51,7 @@ private struct IslandShape: View {
             .opacity(layout.isHidden ? 0 : 1)
             .contentShape(shape)
             .onDrop(of: [.fileURL, .url, .image], isTargeted: nil) { _ in model.dropHandler?() ?? false }
-            .onTapGesture { model.expand() }
+            .onTapGesture { model.clicked() }
             .contextMenu { IslandMenu() }
     }
 }
@@ -137,11 +137,11 @@ private struct IslandContent: View {
         let compactInset: CGFloat = 10
         let compactY = (notchH - compactSize) / 2
 
-        // Expanded WidePlayer slot (56×56, r=12); must match WidePlayer's top-leading slot exactly.
-        let playerSize: CGFloat = 56
-        let playerRadius: CGFloat = 12
-        let playerInset: CGFloat = 18
-        let playerY = notchH + 10
+        // The player's slot for it.
+        let playerSize = IslandMetrics.Player.artwork
+        let playerRadius = IslandMetrics.Player.artworkRadius
+        let playerInset = IslandMetrics.expandedInset
+        let playerY = notchH + IslandMetrics.Player.top
 
         if showInTrack {
             return HeroArtworkMetrics(
@@ -243,7 +243,7 @@ private struct LockGlyph: View {
 
     var body: some View {
         Image(systemName: isOpen ? "lock.open.fill" : "lock.fill")
-            .font(.island(.headline, weight: .semibold))
+            .font(.islandGlyph())
             .foregroundStyle(isOpen ? Color.green : .white)
             .contentTransition(.symbolEffect(.replace))
             .symbolEffect(.bounce, value: isOpen)
@@ -345,10 +345,11 @@ private struct IslandReveal: ViewModifier {
     let isActive: Bool
 
     func body(content: Content) -> some View {
+        let moves = isActive && !IslandMotion.reduced
         content
             .opacity(isActive ? 0 : 1)
-            .blur(radius: isActive ? 3.2 : 0)
-            .scaleEffect(isActive ? 0.95 : 1, anchor: .top)
+            .blur(radius: moves ? 3.2 : 0)
+            .scaleEffect(moves ? 0.95 : 1, anchor: .top)
     }
 }
 
@@ -360,30 +361,6 @@ extension AnyTransition {
             removal: .modifier(active: IslandReveal(isActive: true), identity: IslandReveal(isActive: false))
                 .animation(IslandMotion.exit)
         )
-    }
-}
-
-/// Content for the two wings beside the notch, kept clear of the camera housing between them.
-struct WingsLayout<Leading: View, Trailing: View>: View {
-    var inset: CGFloat = 14
-    let leading: Leading
-    let trailing: Trailing
-    @Environment(IslandModel.self) private var model
-
-    init(inset: CGFloat = 14, @ViewBuilder leading: () -> Leading, @ViewBuilder trailing: () -> Trailing) {
-        self.inset = inset
-        self.leading = leading()
-        self.trailing = trailing()
-    }
-
-    var body: some View {
-        HStack(spacing: 0) {
-            leading.frame(maxWidth: .infinity, alignment: .leading)
-            Color.clear.frame(width: model.geometry.notchSize.width + 8)
-            trailing.frame(maxWidth: .infinity, alignment: .trailing)
-        }
-        .padding(.horizontal, inset)
-        .frame(height: model.geometry.notchSize.height)
     }
 }
 
@@ -448,8 +425,8 @@ private struct LiveActivityView: View {
         case .equalizer:
             EqualizerBars(isPlaying: media.isPlaying, tint: media.accent ?? .white, maxHeight: 17)
         case .mic(let muted):
-            Text(muted ? tr("静音", "Muted") : tr("开麦", "Mic on"))
-                .font(.island(.footnote, weight: .semibold))
+            Text(muted ? tr("静音", "Off") : tr("开麦", "On"))
+                .font(.island(.small, weight: .semibold))
                 .foregroundStyle(muted ? Color.red.opacity(0.88) : Color.orange.opacity(0.92))
                 .fixedSize()
         case nil:
@@ -462,21 +439,23 @@ private struct LiveActivityView: View {
 struct CompactLyricLine: View {
     @Environment(NowPlayingService.self) private var media
     @Environment(LyricsService.self) private var lyrics
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let travel: CGFloat = reduceMotion ? 0 : 4
         TimelineView(.periodic(from: .now, by: 0.2)) { context in
             let current = lyrics.line(at: media.position(at: context.date))
             ZStack {
                 if let current {
                     Text(current.text)
-                        .font(.island(.footnote, weight: .medium))
+                        .font(.island(.small, weight: .medium))
                         .foregroundStyle(.ink(.secondary))
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .id(current.time)
                         .transition(.asymmetric(
-                            insertion: .opacity.combined(with: .offset(y: 4)),
-                            removal: .opacity.combined(with: .offset(y: -4))
+                            insertion: .opacity.combined(with: .offset(y: travel)),
+                            removal: .opacity.combined(with: .offset(y: -travel))
                         ))
                 }
             }

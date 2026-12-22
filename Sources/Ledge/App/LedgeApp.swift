@@ -3,13 +3,21 @@ import SwiftUI
 @main
 struct LedgeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @AppStorage(Pref.showsMenuBarIcon) private var showsMenuBarIcon = true
 
     var body: some Scene {
-        MenuBarExtra("Ledge", systemImage: "rectangle.topthird.inset.filled") {
+        MenuBarExtra("Ledge", systemImage: "rectangle.topthird.inset.filled", isInserted: isInserted) {
             MenuBarContent(app: appDelegate)
                 .environment(AppSettings.shared)
                 .environment(Updater.shared)
         }
+    }
+
+    /// The first time the icon is switched off while Ledge runs, SwiftUI answers by writing `true`
+    /// back, which would flip the switch in Settings right on again. Only its `false` means anything:
+    /// someone dragged the icon out of the menu bar.
+    private var isInserted: Binding<Bool> {
+        Binding(get: { showsMenuBarIcon }, set: { if !$0 { showsMenuBarIcon = false } })
     }
 }
 

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Restrained AirDrop blue for radar waves and drop confirmation.
+/// AirDrop's blue, for its slot and for confirming a delivery.
 enum AirDropColor {
     static let deep = Color(red: 0.22, green: 0.56, blue: 1)
     static let light = Color(red: 0.48, green: 0.80, blue: 1)
@@ -12,117 +12,119 @@ enum AirDropColor {
 /// Left keeps it in the Tray; Right sends immediately via AirDrop.
 struct DropZoneView: View {
     let session: DropSession
-    @Environment(IslandModel.self) private var model
 
     var body: some View {
-        let notch = model.geometry.notchSize
         let airDropHot = session.target == .airDrop
         let trayHot = session.target == .tray
 
-        ZStack(alignment: .top) {
-            // Subtle AirDrop radar waves radiate from the right zone when hovered.
-            if airDropHot || session.isLaunching {
-                RadarWaves(source: CGPoint(x: 0.72, y: notch.height * 0.7), isTargeted: airDropHot, isLaunching: session.isLaunching)
-                    .transition(.opacity)
+        VStack(spacing: 0) {
+            // What's being carried. What letting go does is said on the slot under the pointer.
+            WingsLayout(inset: IslandMetrics.expandedInset) {
+                HStack(spacing: 6) {
+                    if let icon = session.icons.first {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 16, height: 16)
+                            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                    }
+                    Text(session.label)
+                        .font(.island(.small, weight: .medium))
+                        .foregroundStyle(.ink(.secondary))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            } trailing: {
+                EmptyView()
             }
 
-            VStack(spacing: 0) {
-                // Header beside the camera showing the dragged parcel's name & count.
-                WingsLayout(inset: 16) {
-                    HStack(spacing: 6) {
-                        if let icon = session.icons.first {
-                            Image(nsImage: icon)
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .frame(width: 15, height: 15)
-                                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                        }
-                        Text(session.label)
-                            .font(.island(.footnote, weight: .medium))
-                            .foregroundStyle(.ink(.secondary))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                } trailing: {
-                    Text(session.count > 1 ? tr("\(session.count) 项", "\(session.count) items") : tr("松手放入", "Drop"))
-                        .font(.island(.footnote, weight: .medium))
-                        .foregroundStyle(.ink(.quaternary))
+            HStack(spacing: 10) {
+                DropSlot(
+                    title: trayHot ? tr("松手暂存", "Drop to Stash") : tr("暂存区", "Tray"),
+                    subtitle: tr("随用随拖出", "Hold for later"),
+                    tint: .white,
+                    isTargeted: trayHot,
+                    isDimmed: airDropHot || session.isLaunching
+                ) {
+                    Image(systemName: "tray.and.arrow.down.fill")
+                        .font(.system(size: 17, weight: .semibold))
                 }
 
-                // Dual drop targets
-                HStack(spacing: 10) {
-                    DropSlot(
-                        symbol: "tray.and.arrow.down.fill",
-                        title: trayHot ? tr("松手暂存", "Drop to Stash") : tr("暂存区", "Tray"),
-                        subtitle: tr("随用随拖出", "Hold for later"),
-                        tint: .white,
-                        isTargeted: trayHot,
-                        isDimmed: airDropHot || session.isLaunching
-                    )
-
-                    DropSlot(
-                        symbol: "dot.radiowaves.up.forward",
-                        title: airDropHot ? tr("松手投送", "Drop to Send") : tr("隔空投送", "AirDrop"),
-                        subtitle: tr("发给附近设备", "Send nearby"),
-                        tint: AirDropColor.light,
-                        isTargeted: airDropHot,
-                        isDimmed: trayHot
-                    )
-                    .overlay {
-                        if session.isLaunching {
-                            ParcelStack(icons: session.icons, count: session.count, isLifted: true, isLaunching: true)
-                                .frame(width: 44, height: 40)
-                        }
+                DropSlot(
+                    title: airDropHot ? tr("松手投送", "Drop to Send") : tr("隔空投送", "AirDrop"),
+                    subtitle: tr("发给附近设备", "Send nearby"),
+                    tint: AirDropColor.light,
+                    waves: session.isLaunching ? .launching : airDropHot ? .calling : nil,
+                    isTargeted: airDropHot,
+                    isDimmed: trayHot
+                ) {
+                    AirDropGlyph(size: 19)
+                }
+                .overlay {
+                    if session.isLaunching {
+                        ParcelStack(icons: session.icons, count: session.count, isLifted: true, isLaunching: true)
+                            .frame(width: 44, height: 40)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 6)
-                .padding(.bottom, 13)
-                .frame(maxHeight: .infinity)
             }
+            .padding(.horizontal, IslandMetrics.expandedInset)
+            .padding(.top, 6)
+            .padding(.bottom, 14)
+            .frame(maxHeight: .infinity)
         }
         .foregroundStyle(.white)
         .animation(IslandMotion.hover, value: session.target)
     }
 }
 
-private struct DropSlot: View {
-    let symbol: String
+private struct DropSlot<Glyph: View>: View {
     let title: String
     let subtitle: String
     let tint: Color
+    var waves: RadarWaves.Mood?
     let isTargeted: Bool
     let isDimmed: Bool
+    @ViewBuilder let glyph: Glyph
+
+    private static var glyphInset: CGFloat { 14 }
+    private static var glyphWidth: CGFloat { 24 }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         HStack(spacing: 10) {
-            Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
+            glyph
                 .foregroundStyle(isTargeted ? tint : tint.opacity(0.68))
                 .scaleEffect(isTargeted ? 1.10 : 1)
-                .frame(width: 24)
+                .frame(width: Self.glyphWidth)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(.island(.body, weight: .semibold))
-                    .foregroundStyle(.white.opacity(isTargeted ? 0.98 : 0.85))
+                    .foregroundStyle(.ink(isTargeted ? .primary : .secondary))
                     .contentTransition(.interpolate)
                 Text(subtitle)
-                    .font(.island(.footnote))
+                    .font(.island(.small))
                     .foregroundStyle(.ink(.quaternary))
-                    .lineLimit(1)
             }
+            .lineLimit(1)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 13)
+        .padding(.horizontal, Self.glyphInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            shape.fill(tint.opacity(isTargeted ? 0.16 : 0.06))
+            ZStack {
+                shape.fill(tint.opacity(isTargeted ? 0.16 : 0.06))
+                if let waves {
+                    // The rings leave from the glyph itself and stay inside the slot they belong to.
+                    RadarWaves(sourceX: Self.glyphInset + Self.glyphWidth / 2, mood: waves)
+                        .clipShape(shape)
+                        .transition(.opacity)
+                }
+            }
         }
         .overlay {
             shape.strokeBorder(
-                tint.opacity(isTargeted ? 0.42 : 0.10),
+                tint.opacity(isTargeted ? 0.42 : 0.12),
                 style: StrokeStyle(lineWidth: isTargeted ? 1 : 0.6, dash: isTargeted ? [] : [4, 3])
             )
         }
@@ -131,39 +133,36 @@ private struct DropSlot: View {
     }
 }
 
-/// Concentric rings radiating subtly from the AirDrop half of the drop zone.
+/// Rings spreading from the AirDrop glyph. With Reduce Motion on they stand still.
 private struct RadarWaves: View {
-    let source: CGPoint
-    let isTargeted: Bool
-    let isLaunching: Bool
+    enum Mood {
+        case calling, launching
+    }
+
+    let sourceX: CGFloat
+    let mood: Mood
     @State private var start = Date.now
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation) { context in
+        TimelineView(.animation(paused: reduceMotion)) { context in
             let time = context.date.timeIntervalSince(start)
             Canvas { canvas, size in
-                let center = CGPoint(x: size.width * source.x, y: source.y)
-                let reach = hypot(size.width / 2, size.height - source.y) + 8
+                let center = CGPoint(x: sourceX, y: size.height / 2)
+                let reach = size.width - sourceX
                 let rings = 3
-                let speed = isLaunching ? 1.3 : 0.56
-                let strength = isLaunching ? 0.72 : 0.55
+                let speed = mood == .launching ? 1.3 : 0.5
+                let strength = mood == .launching ? 0.8 : 0.36
                 for ring in 0..<rings {
-                    let phase = (time * speed + Double(ring) / Double(rings)).truncatingRemainder(dividingBy: 1)
-                    let radius = 16 + phase * reach
-                    let fade = pow(1 - phase, 1.8) * strength
+                    let moved = reduceMotion ? 0.12 : time * speed
+                    let phase = (moved + Double(ring) / Double(rings)).truncatingRemainder(dividingBy: 1)
+                    let radius = 14 + phase * reach
+                    // Faint near the glyph as well, so a ring grows out of it instead of popping up.
+                    let fade = min(phase / 0.12, 1) * pow(1 - phase, 1.6) * strength
                     let circle = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
-                    canvas.stroke(circle, with: .color(AirDropColor.light.opacity(fade * 0.20)), lineWidth: 5)
-                    canvas.stroke(circle, with: .color(AirDropColor.deep.opacity(fade * 0.80)), lineWidth: 1.3)
+                    canvas.stroke(circle, with: .color(AirDropColor.light.opacity(fade)), lineWidth: 1.2)
                 }
             }
-        }
-        .background {
-            RadialGradient(
-                colors: [AirDropColor.deep.opacity(isTargeted ? 0.22 : 0.08), .clear],
-                center: UnitPoint(x: source.x, y: 0.2),
-                startRadius: 0,
-                endRadius: 155
-            )
         }
         .allowsHitTesting(false)
     }
@@ -199,14 +198,11 @@ struct AirDropWings: View {
     let status: AirDropStatus
 
     var body: some View {
-        WingsLayout(inset: 14) {
+        BannerWings {
             HStack(spacing: 6) {
-                Image(systemName: "dot.radiowaves.up.forward")
-                    .font(.island(.headline, weight: .semibold))
+                AirDropGlyph(size: 16, isSending: isSending)
                     .foregroundStyle(AirDropColor.light)
-                    .symbolEffect(.variableColor.iterative.dimInactiveLayers, isActive: isSending)
-                    .symbolEffectsRemoved(!isSending)
-                    .frame(minWidth: 18)
+                    .frame(width: 18)
                 Text(tr("隔空投送", "AirDrop"))
                     .font(.island(.body, weight: .semibold))
                     .foregroundStyle(.ink(.primary))
@@ -257,10 +253,10 @@ struct TrayShelfView: View {
             HStack {
                 HStack(spacing: 5) {
                     Image(systemName: "tray.full.fill")
-                        .font(.island(.footnote, weight: .semibold))
+                        .font(.island(.small, weight: .semibold))
                         .foregroundStyle(.ink(.tertiary))
                     Text(tr("暂存区 · 拖出或点按复制", "Tray · Drag out or click to copy"))
-                        .font(.island(.footnote, weight: .medium))
+                        .font(.island(.small, weight: .medium))
                         .foregroundStyle(.ink(.quaternary))
                 }
                 Spacer()
@@ -270,7 +266,7 @@ struct TrayShelfView: View {
                         withAnimation(IslandMotion.open) { tray.clearWithUndo() }
                     } label: {
                         Text(tr("清空", "Clear"))
-                            .font(.island(.footnote, weight: .semibold))
+                            .font(.island(.small, weight: .semibold))
                             .foregroundStyle(.ink(.tertiary))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2.5)
@@ -334,7 +330,7 @@ private struct ClearedTrayNotice: View {
                 .foregroundStyle(.ink(.secondary))
             Button(action: undo) {
                 Text(tr("撤销", "Undo"))
-                    .font(.island(.footnote, weight: .semibold))
+                    .font(.island(.small, weight: .semibold))
                     .foregroundStyle(.black)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
@@ -380,11 +376,8 @@ private struct TrayItemCard: View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         VStack(spacing: 4) {
             ZStack {
-                Image(nsImage: item.thumbnail)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
+                TrayThumbnail(item: item)
                     .frame(width: 44, height: 38)
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .opacity(copied ? 0.35 : (hovering ? 0.55 : 1))
                 if copied {
                     Image(systemName: "checkmark")
@@ -399,10 +392,12 @@ private struct TrayItemCard: View {
                 }
             }
             Text(copied ? tr("已复制", "Copied") : item.title)
-                .font(.island(.caption, weight: .medium))
+                .font(.island(.small, weight: .medium))
                 .foregroundStyle(.ink(copied ? .primary : .secondary))
                 .lineLimit(1)
-                .truncationMode(.middle)
+                // A file's ending tells what it is; a site is known by its beginning.
+                .truncationMode(item.kind == .link ? .tail : .middle)
+                .minimumScaleFactor(0.9)
                 .frame(width: 66)
         }
         .padding(.horizontal, 6)
@@ -416,13 +411,15 @@ private struct TrayItemCard: View {
         .overlay(alignment: .topTrailing) {
             if hovering {
                 HStack(spacing: 0) {
-                    CardButton(symbol: "dot.radiowaves.up.forward", fill: AirDropColor.deep.opacity(0.9),
-                               help: tr("隔空投送", "AirDrop")) {
+                    CardButton(fill: AirDropColor.deep.opacity(0.9), help: tr("隔空投送", "AirDrop")) {
                         model.shareParcelHandler?(item.parcel)
+                    } glyph: {
+                        AirDropGlyph(size: 12)
                     }
-                    CardButton(symbol: "xmark", fill: Color.black.opacity(0.72),
-                               help: tr("移出暂存区", "Remove from Tray")) {
+                    CardButton(fill: Color.black.opacity(0.72), help: tr("移出暂存区", "Remove from Tray")) {
                         withAnimation(IslandMotion.close) { tray.remove(item.id) }
+                    } glyph: {
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
                     }
                 }
                 .transition(.opacity)
@@ -440,6 +437,7 @@ private struct TrayItemCard: View {
         }
         .onDrag {
             Haptics.soft()
+            model.trayDragHandler?()
             return item.itemProvider()
         }
         .onHover { hovering = $0 }
@@ -454,20 +452,44 @@ private struct TrayItemCard: View {
     }
 }
 
+/// A file's picture fills its frame; a link, which has none, is a quiet symbol in one.
+private struct TrayThumbnail: View {
+    let item: TrayItem
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        Group {
+            if item.kind == .link {
+                Image(systemName: "link")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.ink(.secondary))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.white.opacity(0.08))
+            } else {
+                Color.clear.overlay {
+                    Image(nsImage: item.thumbnail)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                }
+            }
+        }
+        .clipShape(shape)
+    }
+}
+
 /// A small round button on a Tray card: an 18pt circle with a 24pt target around it.
-private struct CardButton: View {
-    let symbol: String
+private struct CardButton<Glyph: View>: View {
     let fill: Color
     let help: String
     let action: () -> Void
+    @ViewBuilder let glyph: Glyph
 
     var body: some View {
         Button {
             Haptics.soft()
             action()
         } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 9, weight: .bold))
+            glyph
                 .foregroundStyle(.white)
                 .frame(width: 18, height: 18)
                 .background(Circle().fill(fill))
@@ -479,162 +501,157 @@ private struct CardButton: View {
     }
 }
 
-// MARK: - Idle expanded utility shelf
+// MARK: - Quiet
 
-/// Calm, monochrome dark-glass utility tiles shown when the island is opened with nothing playing
-/// and nothing stashed in the Tray: AirDrop files, AirDrop clipboard, and quick Audio Output switching.
+/// The open island with nothing playing and nothing in the Tray: the way back to what played last,
+/// and the two things the notch does with files.
 struct QuickShelf: View {
     @Environment(IslandModel.self) private var model
     @State private var clipboard: ShareParcel.Kind?
 
     var body: some View {
         HStack(spacing: 8) {
-            ShelfTile(
-                symbol: "dot.radiowaves.up.forward",
-                title: tr("隔空投送", "AirDrop"),
-                subtitle: tr("选择文件", "Pick files"),
-                help: tr("选择文件隔空投送，或直接将文件拖到刘海", "Choose files to AirDrop, or drag them onto the notch")
+            QuietCard()
+            ParcelTile(
+                title: tr("暂存", "Tray"),
+                help: tr("把文件、图片或链接放进暂存区，之后拖到别的 App", "Keep files, images or links here, then drag them into another app"),
+                clipboard: clipboard,
+                action: { model.stashHandler?($0) }
             ) {
-                Haptics.soft()
-                model.shareHandler?(.chooseFiles)
+                Image(systemName: "tray.and.arrow.down.fill").font(.system(size: 15, weight: .semibold))
             }
-
-            ShelfTile(
-                symbol: clipboardSymbol,
-                title: clipboardTitle,
-                subtitle: clipboard == nil ? tr("暂无内容", "Empty") : tr("隔空投送", "AirDrop"),
-                help: clipboard == nil
-                    ? tr("复制文件、图片或链接后，可在此隔空投送", "Copy a file, image or link to AirDrop it here")
-                    : tr("把刚复制的内容隔空投送到附近设备", "AirDrop what you just copied"),
-                isEnabled: clipboard != nil
+            ParcelTile(
+                title: tr("投送", "AirDrop"),
+                help: tr("隔空投送给附近的设备", "AirDrop to a device nearby"),
+                clipboard: clipboard,
+                action: { model.shareHandler?($0) }
             ) {
-                Haptics.soft()
-                model.shareHandler?(.clipboard)
+                AirDropGlyph(size: 18)
             }
-
-            OutputShelfTile()
         }
+        .frame(height: 56)
         .task { clipboard = await ShareParcel.peekClipboard() }
     }
+}
 
-    private var clipboardSymbol: String {
-        switch clipboard {
-        case .link: "link"
-        case .image: "photo"
-        case .files: "doc.on.doc"
-        case nil: "doc.on.clipboard"
+/// What the player shows while nothing plays: what played last, with a click back to its app. On the
+/// lock screen it keeps that to itself.
+struct QuietCard: View {
+    @Environment(IslandModel.self) private var model
+    @Environment(NowPlayingService.self) private var media
+
+    var body: some View {
+        if !model.isLocked, let last = media.lastPlayed {
+            let app = media.appName(last.bundleID)
+            Button {
+                Haptics.soft()
+                media.openSourceApp()
+            } label: {
+                row(title: last.track.title, subtitle: app.map { tr("上次在 \($0) 播放", "Last played in \($0)") } ?? last.track.artist) {
+                    if let artwork = last.artwork {
+                        Image(nsImage: artwork).resizable().aspectRatio(contentMode: .fill)
+                    } else if let icon = media.appIcon(last.bundleID) {
+                        AppIconArtwork(icon: icon)
+                    } else {
+                        placeholder
+                    }
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(PressScaleStyle())
+            .help(app.map { tr("打开 \($0)", "Open \($0)") } ?? "")
+        } else {
+            row(title: tr("没有正在播放", "Nothing playing"), subtitle: tr("播放后在这里控制", "Press play in any app")) {
+                placeholder
+            }
         }
     }
 
-    private var clipboardTitle: String {
-        switch clipboard {
-        case .link: tr("链接", "Link")
-        case .image: tr("图片", "Image")
-        case .files: tr("文件", "Files")
-        case nil: tr("剪贴板", "Clipboard")
+    private var placeholder: some View {
+        Image(systemName: "music.note")
+            .font(.system(size: 17, weight: .medium))
+            .foregroundStyle(.ink(.quaternary))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.white.opacity(0.07))
+    }
+
+    private func row<Art: View>(title: String, subtitle: String, @ViewBuilder artwork: () -> Art) -> some View {
+        HStack(spacing: 12) {
+            artwork()
+                .frame(width: 48, height: 48)
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.island(.body, weight: .semibold))
+                    .foregroundStyle(.ink(.secondary))
+                Text(subtitle)
+                    .font(.island(.small))
+                    .foregroundStyle(.ink(.quaternary))
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
         }
     }
 }
 
-private struct ShelfTile: View {
-    let symbol: String
+/// One thing to do with files. A click asks which; with something fitting on the clipboard, it
+/// offers that too.
+private struct ParcelTile<Glyph: View>: View {
     let title: String
-    let subtitle: String
     let help: String
-    var isEnabled = true
-    let action: () -> Void
+    let clipboard: ShareParcel.Kind?
+    let action: (ShareSource) -> Void
+    @ViewBuilder let glyph: Glyph
     @State private var hovering = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 6) {
-                Image(systemName: symbol)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white.opacity(isEnabled ? (hovering ? 1 : 0.85) : 0.28))
-                    .contentTransition(.symbolEffect(.replace))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.island(.footnote, weight: .semibold))
-                        .foregroundStyle(.white.opacity(isEnabled ? 0.92 : 0.34))
-                        .lineLimit(1)
-                    Text(subtitle)
-                        .font(.island(.caption))
-                        .foregroundStyle(.white.opacity(isEnabled ? 0.48 : 0.22))
-                        .lineLimit(1)
+        Group {
+            if let clipboard {
+                Menu {
+                    Button(tr("选择文件…", "Choose Files…")) { choose(.chooseFiles) }
+                    Button(Self.name(of: clipboard)) { choose(.clipboard) }
+                } label: {
+                    face
                 }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+            } else {
+                Button { choose(.chooseFiles) } label: { face }
+                    .buttonStyle(PressScaleStyle())
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9)
-            .background {
-                shape.fill(Color.white.opacity(isEnabled ? (hovering ? 0.13 : 0.07) : 0.04))
-            }
-            .overlay {
-                shape.strokeBorder(Color.white.opacity(isEnabled ? (hovering ? 0.14 : 0.07) : 0.04), lineWidth: 0.5)
-            }
-            .contentShape(shape)
         }
-        .buttonStyle(PressScaleStyle())
-        .disabled(!isEnabled)
         .onHover { hovering = $0 }
         .animation(IslandMotion.highlight, value: hovering)
         .help(help)
     }
-}
 
-private struct OutputShelfTile: View {
-    @Environment(SystemVolume.self) private var volume
-    @Environment(BluetoothMonitor.self) private var bluetooth
-    @State private var hovering = false
+    private func choose(_ source: ShareSource) {
+        Haptics.soft()
+        action(source)
+    }
 
-    var body: some View {
-        let route = bluetooth.refine(volume.route)
+    private var face: some View {
         let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
-        Menu {
-            Section(tr("输出到", "Play On")) {
-                ForEach(volume.outputs) { output in
-                    Toggle(isOn: Binding(get: { output.id == volume.outputID }, set: { _ in
-                        Haptics.soft()
-                        volume.selectOutput(output.id)
-                    })) {
-                        Label(output.route.name, systemImage: bluetooth.refine(output.route).symbol)
-                    }
-                }
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                Image(systemName: route.symbol)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white.opacity(hovering ? 1 : 0.85))
-                    .contentTransition(.symbolEffect(.replace))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(tr("声音输出", "Output"))
-                        .font(.island(.footnote, weight: .semibold))
-                        .foregroundStyle(.ink(.primary))
-                        .lineLimit(1)
-                    Text(route.name.isEmpty ? tr("默认", "Default") : DeviceSymbol.shortName(route.name))
-                        .font(.island(.caption))
-                        .foregroundStyle(.ink(.quaternary))
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9)
-            .background {
-                shape.fill(Color.white.opacity(hovering ? 0.13 : 0.07))
-            }
-            .overlay {
-                shape.strokeBorder(Color.white.opacity(hovering ? 0.14 : 0.07), lineWidth: 0.5)
-            }
-            .contentShape(shape)
+        return VStack(spacing: 4) {
+            glyph
+                .frame(height: 20)
+            Text(title)
+                .font(.island(.small, weight: .medium))
+                .lineLimit(1)
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .onHover { hovering = $0 }
-        .animation(IslandMotion.highlight, value: hovering)
-        .help(tr("切换音频输出设备", "Switch audio output device"))
+        .foregroundStyle(.ink(hovering ? .primary : .secondary))
+        .frame(width: 64, height: 56)
+        .background(shape.fill(Color.white.opacity(hovering ? 0.14 : 0.07)))
+        .overlay { shape.strokeBorder(Color.white.opacity(hovering ? 0.14 : 0.07), lineWidth: 0.5) }
+        .contentShape(shape)
+    }
+
+    private static func name(of kind: ShareParcel.Kind) -> String {
+        switch kind {
+        case .link: tr("剪贴板里的链接", "Link on the Clipboard")
+        case .image: tr("剪贴板里的图片", "Image on the Clipboard")
+        case .files: tr("剪贴板里的文件", "Files on the Clipboard")
+        }
     }
 }

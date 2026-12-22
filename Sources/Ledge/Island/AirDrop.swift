@@ -158,6 +158,7 @@ final class DragWatcher {
     private var monitors: [Any] = []
     private var pollTask: Task<Void, Never>?
     private(set) var isCarrying = false
+    private var isIgnoring = false
 
     func start() {
         guard monitors.isEmpty else { return }
@@ -185,12 +186,21 @@ final class DragWatcher {
         }
     }
 
+    /// The drag starting now is one of the Tray's own cards on its way out, not something to catch.
+    func ignoreCurrentDrag() {
+        isIgnoring = true
+        guard isCarrying else { return }
+        isCarrying = false
+        onEnd?()
+    }
+
     private func pressed() {
         let start = pasteboard.changeCount
+        isIgnoring = false
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled, NSEvent.pressedMouseButtons & 1 != 0 {
-                guard let self else { return }
+                guard let self, !self.isIgnoring else { return }
                 if !self.isCarrying, self.pasteboard.changeCount != start,
                    self.pasteboard.types?.contains(where: ShareParcel.dragTypes.contains) == true {
                     self.isCarrying = true

@@ -54,9 +54,18 @@ enum IslandDisplay: String, CaseIterable {
     case pointer
 }
 
-/// Where something to send by AirDrop comes from, besides a drag.
+/// Where something to AirDrop or put in the Tray comes from, besides a drag.
 enum ShareSource {
     case chooseFiles, clipboard
+}
+
+/// The ways of using the island that the first-run guide asks to try.
+enum IslandInteraction: Hashable {
+    /// Rested the pointer on the notch, or clicked it.
+    case opened
+    /// Pulled it open or pushed it shut with two fingers.
+    case pulled
+    case skipped, dropped, shortcut
 }
 
 /// Which half of the dual drop-zone the dragged parcel is hovering over.
@@ -125,6 +134,15 @@ enum IslandBanner: Equatable {
         }
     }
 
+    /// Something to click. The pointer coming near is on its way to the button, so it must not open
+    /// the island and take the button away.
+    var isActionable: Bool {
+        switch kind {
+        case .update, .accessibilityLost: true
+        case .level, .device, .power, .route, .track, .airDrop, .tray, .mic: false
+        }
+    }
+
     /// Status stretches out sideways at the notch's height; track changes drop slightly below it.
     var dropsDown: Bool {
         switch kind {
@@ -175,7 +193,7 @@ struct LiveActivity: Equatable {
 
     var wing: CGFloat {
         // Slightly roomier wing when showing mic badge alongside artwork.
-        if leading == .artwork, micActive { return 56 }
+        if leading == .artwork, micActive { return 62 }
         return 42
     }
 }
@@ -264,14 +282,21 @@ struct PointerVelocity {
 
 @Observable
 final class IslandModel {
-    static let bannerWing: CGFloat = 108
+    /// The widest one side of a banner may get; longer names are shortened from there.
+    static let maxBannerContent: CGFloat = 132
+    static let maxBannerWing = maxBannerContent + IslandMetrics.bannerInset + IslandMetrics.notchClearance
+
+    /// Whole points, so text beside the notch stays on the pixel grid.
+    static func bannerWing(forContent width: CGFloat) -> CGFloat {
+        min(width.rounded(.up) + IslandMetrics.bannerInset + IslandMetrics.notchClearance, maxBannerWing)
+    }
+
     static let bannerDrop: CGFloat = 46
     static let lyricDrop: CGFloat = 22
-    static let expandedExtraWidth: CGFloat = 196
-    static let playerDrop: CGFloat = 116
-    static let playerWithLyricsDrop: CGFloat = 132
-    static let idleExpandedDrop: CGFloat = 96
-    static let trayExpandedDrop: CGFloat = 118
+    /// Leaves each wing of the open island room for "AirPods Pro" or "MacBook Air" beside its symbol.
+    static let expandedExtraWidth: CGFloat = 232
+    static let idleExpandedDrop: CGFloat = 80
+    static let trayExpandedDrop: CGFloat = 120
     static let dropDrop: CGFloat = 102
     static let windowMargin: CGFloat = 36
 
@@ -281,10 +306,14 @@ final class IslandModel {
     var banner: IslandBanner?
     var live: LiveActivity?
     var isHovering = false
+    /// Swells as if hovered, without the pointer: the first-run guide pointing at the notch.
+    var isBeckoning = false
     var inlineLevel: LevelHUD?
     var isLocked = false
     var isFullScreenSuppressed = false
     var hasTrack = false
+    /// The track has a length, so the player shows its progress; a live stream has none.
+    var hasTimeline = true
     var hasTrayItems = false
     var showsLiveLyrics = false
     var drop: DropSession?
@@ -292,11 +321,17 @@ final class IslandModel {
     var mediaNudge: CGFloat = 0
     /// Real-time vertical two-finger gesture morph progress (nil when idle, 0 = collapsed, 1 = expanded).
     var gestureExpand: CGFloat?
+    /// How far a banner reaches out on each side of the notch. The banner measures itself and sets
+    /// this, so text is never squeezed and nothing ends up behind the camera.
+    var bannerWing: CGFloat = 98
     /// Rubber-band stretch (in pt) when hitting 0% / 100% bounds on volume or brightness.
     var edgeStretch: CGFloat = 0
 
     /// The player's own volume bar is in use (or just was): its changes needn't echo as a HUD.
     @ObservationIgnored var playerVolumeQuietUntil = Date.distantPast
+
+    /// A bar on the island is being dragged; the pointer may leave the island until it's let go.
+    @ObservationIgnored var isAdjusting = false
 
     @ObservationIgnored var expandHandler: (() -> Void)?
     @ObservationIgnored var levelHandler: ((LevelKind, Double) -> Void)?
@@ -304,6 +339,10 @@ final class IslandModel {
     @ObservationIgnored var settingsHandler: ((SettingsTab) -> Void)?
     @ObservationIgnored var dropHandler: (() -> Bool)?
     @ObservationIgnored var shareHandler: ((ShareSource) -> Void)?
+    @ObservationIgnored var stashHandler: ((ShareSource) -> Void)?
+    @ObservationIgnored var bannerActionHandler: (() -> Void)?
+    /// A Tray card is being dragged out; that drag isn't something new for the drop zone.
+    @ObservationIgnored var trayDragHandler: (() -> Void)?
     @ObservationIgnored var shareParcelHandler: ((ShareParcel) -> Void)?
     @ObservationIgnored var micToggleHandler: (() -> Void)?
 
@@ -337,7 +376,7 @@ final class IslandModel {
             let to = layout(for: .expanded, hovering: false)
             return IslandLayout.lerp(from, to, t: gestureExpand)
         }
-        return layout(for: state, hovering: isHovering)
+        return layout(for: state, hovering: isHovering || isBeckoning)
     }
 
     func layout(for state: IslandState, hovering: Bool) -> IslandLayout {
@@ -389,7 +428,7 @@ final class IslandModel {
             )
         case .banner:
             return IslandLayout(
-                body: CGSize(width: notch.width + Self.bannerWing * 2 + stretchExtra, height: notch.height),
+                body: CGSize(width: notch.width + bannerWing * 2 + stretchExtra, height: notch.height),
                 shoulder: 7,
                 cornerRadius: 12,
                 shadowOpacity: 0.28,
@@ -398,14 +437,14 @@ final class IslandModel {
         case .expanded:
             let drop: CGFloat
             if hasTrack && expandedPage == .main {
-                drop = showsLiveLyrics ? Self.playerWithLyricsDrop : Self.playerDrop
+                drop = Self.playerDrop(timeline: hasTimeline, lyrics: showsLiveLyrics)
             } else if hasTrayItems && !isLocked {
                 drop = Self.trayExpandedDrop
             } else {
                 drop = Self.idleExpandedDrop
             }
             return IslandLayout(
-                body: CGSize(width: max(notch.width + Self.expandedExtraWidth, 364) + stretchExtra, height: notch.height + drop),
+                body: CGSize(width: max(notch.width + Self.expandedExtraWidth, 396) + stretchExtra, height: notch.height + drop),
                 shoulder: 14,
                 cornerRadius: 26,
                 shadowOpacity: 0.54,
@@ -414,7 +453,7 @@ final class IslandModel {
         case .drop:
             let grow: CGFloat = drop?.isTargeted == true ? 12 : 0
             return IslandLayout(
-                body: CGSize(width: max(notch.width + Self.expandedExtraWidth + 16, 380) + grow, height: notch.height + Self.dropDrop + grow * 0.4),
+                body: CGSize(width: max(notch.width + Self.expandedExtraWidth + 16, 412) + grow, height: notch.height + Self.dropDrop + grow * 0.4),
                 shoulder: 14,
                 cornerRadius: 26,
                 shadowOpacity: 0.54,
@@ -423,10 +462,18 @@ final class IslandModel {
         }
     }
 
+    /// The player is as tall as what it shows: a stream without a length has no empty row for one.
+    static func playerDrop(timeline: Bool, lyrics: Bool) -> CGFloat {
+        typealias Player = IslandMetrics.Player
+        return Player.top + Player.artwork + Player.bottom
+            + (timeline ? Player.rowSpacing + Player.progress : 0)
+            + (lyrics ? Player.rowSpacing + Player.lyric : 0)
+    }
+
     var windowSize: CGSize {
         let notch = geometry.notchSize
-        let maxBodyWidth = max(max(notch.width + Self.expandedExtraWidth + 16, 380) + 36, notch.width + Self.bannerWing * 2 + 16)
-        let maxBodyHeight = notch.height + max(Self.playerWithLyricsDrop, Self.trayExpandedDrop, Self.dropDrop + 10) + 18
+        let maxBodyWidth = max(max(notch.width + Self.expandedExtraWidth + 16, 412) + 36, notch.width + Self.maxBannerWing * 2 + 16)
+        let maxBodyHeight = notch.height + max(Self.playerDrop(timeline: true, lyrics: true), Self.trayExpandedDrop, Self.dropDrop + 10) + 18
         return CGSize(
             width: maxBodyWidth + 28 + Self.windowMargin * 2,
             height: maxBodyHeight + Self.windowMargin
@@ -435,5 +482,22 @@ final class IslandModel {
 
     func expand() {
         expandHandler?()
+    }
+
+    /// A click on the island itself: whatever the banner offers, or else open up.
+    func clicked() {
+        if !isExpanded, drop == nil, banner?.isActionable == true {
+            bannerActionHandler?()
+        } else {
+            expand()
+        }
+    }
+
+    /// Resting the pointer here may open the island. Not over a level bar, which is there to be
+    /// dragged, nor over a banner with a button.
+    var opensOnHover: Bool {
+        guard !isExpanded, !isFullScreenSuppressed else { return false }
+        guard let banner else { return true }
+        return banner.kind != .level && !banner.isActionable
     }
 }

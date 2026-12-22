@@ -13,6 +13,13 @@ nonisolated struct MediaTrack: Equatable, Sendable {
     var identity: String { "\(title)\n\(artist)\n\(album)" }
 }
 
+/// What was playing before it went quiet, so the open island can offer the way back to it.
+struct LastPlayed {
+    var track: MediaTrack
+    var bundleID: String
+    var artwork: NSImage?
+}
+
 /// What is playing anywhere on the Mac (Music, Spotify, a browser tab…), with transport controls.
 ///
 /// MediaRemote no longer answers ordinary apps, so Ledge runs its LedgeMediaHelper library inside
@@ -30,6 +37,8 @@ final class NowPlayingService {
     /// A vivid color from the artwork, lifted so it reads on black.
     private(set) var accent: Color?
     private(set) var sourceBundleID: String?
+    /// Kept only while Ledge runs; never written to disk.
+    private(set) var lastPlayed: LastPlayed?
     private(set) var elapsed: Double = 0
     private(set) var elapsedAt = Date.now
     private(set) var rate: Double = 1
@@ -61,20 +70,22 @@ final class NowPlayingService {
         return track.duration > 0 ? min(position, track.duration) : position
     }
 
-    var sourceAppURL: URL? {
-        sourceBundleID.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+    var sourceName: String? { sourceBundleID.flatMap(appName) }
+    var sourceIcon: NSImage? { sourceBundleID.flatMap(appIcon) }
+
+    private func appURL(_ bundleID: String) -> URL? {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
     }
 
-    var sourceName: String? {
-        guard let url = sourceAppURL else { return nil }
+    func appName(_ bundleID: String) -> String? {
+        guard let url = appURL(bundleID) else { return nil }
         let name = FileManager.default.displayName(atPath: url.path)
         return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
     }
 
-    var sourceIcon: NSImage? {
-        guard let bundleID = sourceBundleID else { return nil }
+    func appIcon(_ bundleID: String) -> NSImage? {
         if let icon = icons[bundleID] { return icon }
-        guard let url = sourceAppURL else { return nil }
+        guard let url = appURL(bundleID) else { return nil }
         let icon = NSWorkspace.shared.icon(forFile: url.path)
         icons[bundleID] = icon
         return icon
@@ -99,8 +110,9 @@ final class NowPlayingService {
         elapsedAt = .now
     }
 
+    /// The app that's playing, or the one that last was.
     func openSourceApp() {
-        guard let url = sourceAppURL else { return }
+        guard let url = (sourceBundleID ?? lastPlayed?.bundleID).flatMap(appURL) else { return }
         NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
     }
 
@@ -133,6 +145,7 @@ final class NowPlayingService {
         process = nil
         input = nil
         clear()
+        lastPlayed = nil
     }
 
     private func launch() {
@@ -209,6 +222,7 @@ final class NowPlayingService {
     private func apply(_ report: NowPlayingReport, token: Int) {
         guard token == generation else { return }
         let previous = track
+        if report.track == nil { rememberTrack() }
         track = report.track
         isPlaying = report.track != nil && report.isPlaying
         elapsed = report.elapsed
@@ -237,7 +251,13 @@ final class NowPlayingService {
         onChange?()
     }
 
+    private func rememberTrack() {
+        guard let track, !track.title.isEmpty, let sourceBundleID else { return }
+        lastPlayed = LastPlayed(track: track, bundleID: sourceBundleID, artwork: artwork)
+    }
+
     private func clear() {
+        rememberTrack()
         track = nil
         isPlaying = false
         artwork = nil

@@ -31,8 +31,8 @@ enum Permission: CaseIterable, Identifiable {
             tr("接管音量、亮度键，用灵动岛替换系统提示。不授权时两者会同时出现",
                "Takes over the volume and brightness keys so the island replaces the system HUD. Without it, both appear")
         case .systemAudio:
-            tr("可选，仅「真实音频律动」需要。只读取音量起伏，不录制、不上传",
-               "Optional, only for the real-time spectrum. Reads loudness only; nothing is recorded or sent")
+            tr("可选，仅「波形跟随音乐」需要。只读取音量起伏，不录制、不上传",
+               "Optional, only for the waveform that follows the music. Reads loudness only; nothing is recorded or sent")
         case .bluetooth:
             tr("显示 AirPods 等设备的连接与电量，首次连接设备时系统会询问",
                "Shows when AirPods and other devices connect, with their battery. macOS asks the first time")

@@ -18,6 +18,7 @@ extension AppDelegate {
         case "expand": island?.expand()
         case "collapse": island?.collapse()
         case "mic": island?.toggleMicMute()
+        case "menubar": UserDefaults.standard.set(parts.last != "off", forKey: Pref.showsMenuBarIcon)
         case "settings":
             let tab = parts.dropFirst().first.flatMap { name in SettingsTab.allCases.first { "\($0)" == name } } ?? .general
             showSettings(tab)

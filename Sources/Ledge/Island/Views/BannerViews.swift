@@ -19,6 +19,7 @@ struct BannerView: View {
                 }
             } else {
                 wingContent
+                    .environment(\.bannerSubject, banner.subject)
             }
         }
         .foregroundStyle(.white)
@@ -51,36 +52,60 @@ struct BannerView: View {
 
 // MARK: - Status in the wings
 
+/// A level beside the notch: as a banner, or in place of the top row while the island is open.
 struct LevelWings: View {
     let hud: LevelHUD
+    var isInline = false
     @Environment(IslandModel.self) private var model
     @AppStorage(Pref.hudShowsValue) private var showsValue = false
 
     var body: some View {
-        WingsLayout(inset: 14) {
-            HStack(spacing: 6) {
-                LevelIcon(hud: hud)
+        if isInline {
+            WingsLayout(inset: IslandMetrics.expandedInset) {
+                // The open island doesn't grow for a name, so a long one gives way to its symbol.
+                ViewThatFits(in: .horizontal) {
+                    name(labeled: true)
+                    name(labeled: false)
+                }
+            } trailing: {
+                level
+            }
+        } else {
+            BannerWings {
+                name(labeled: true)
+            } trailing: {
+                level
+            }
+        }
+    }
+
+    private func name(labeled: Bool) -> some View {
+        HStack(spacing: 6) {
+            LevelIcon(hud: hud)
+            if labeled {
                 Text(label)
                     .font(.island(.body, weight: .semibold))
                     .foregroundStyle(.ink(.primary))
                     .lineLimit(1)
             }
-        } trailing: {
-            HStack(spacing: 6) {
-                LevelBar(
-                    hud: hud,
-                    onChange: { value in model.levelHandler?(hud.kind, value) },
-                    onOverdrag: { excess in model.levelBoundHandler?(excess) }
-                )
-                .frame(width: showsValue ? 52 : 76)
-                if showsValue {
-                    Text(hud.isSilent ? "0" : "\(Int((hud.value * 100).rounded()))")
-                        .font(.island(.footnote, weight: .semibold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.ink(.secondary))
-                        .contentTransition(.numericText(value: hud.value))
-                        .animation(IslandMotion.swap, value: hud.value)
-                        .frame(width: 22, alignment: .trailing)
-                }
+        }
+    }
+
+    private var level: some View {
+        HStack(spacing: 6) {
+            LevelBar(
+                hud: hud,
+                onChange: { value in model.levelHandler?(hud.kind, value) },
+                onOverdrag: { excess in model.levelBoundHandler?(excess) }
+            )
+            .frame(width: showsValue ? 52 : 76)
+            if showsValue {
+                Text(hud.isSilent ? "0" : "\(Int((hud.value * 100).rounded()))")
+                    .font(.island(.small, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(.ink(.secondary))
+                    .contentTransition(.numericText(value: hud.value))
+                    .animation(IslandMotion.swap, value: hud.value)
+                    .frame(width: 24, alignment: .trailing)
             }
         }
     }
@@ -105,10 +130,10 @@ private struct MicWings: View {
 
     var body: some View {
         let count = microphone.deviceNames.count
-        WingsLayout(inset: 14) {
+        BannerWings {
             HStack(spacing: 6) {
                 Image(systemName: muted ? "mic.slash.fill" : "mic.fill")
-                    .font(.island(.headline, weight: .semibold))
+                    .font(.islandGlyph())
                     .foregroundStyle(muted ? Color.red : Color.orange)
                     .contentTransition(.symbolEffect(.replace))
                     .frame(width: 18)
@@ -132,35 +157,21 @@ private struct MicWings: View {
 /// Announces a new version once; "View" opens it in Settings, with its notes.
 private struct UpdateWings: View {
     let version: String
-    @Environment(IslandModel.self) private var model
 
     var body: some View {
-        WingsLayout(inset: 14) {
+        BannerWings {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.down.circle.fill")
-                    .font(.island(.headline, weight: .semibold))
+                    .font(.islandGlyph())
                     .foregroundStyle(Color.accentColor)
                     .frame(width: 18)
-                Text("v\(version)")
+                Text("Ledge \(version)")
                     .font(.island(.body, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.ink(.primary))
-                    .fixedSize()
+                    .lineLimit(1)
             }
-            .help(tr("Ledge \(version) 已发布", "Ledge \(version) is available"))
         } trailing: {
-            Button {
-                Haptics.soft()
-                model.settingsHandler?(.general)
-            } label: {
-                Text(tr("查看", "View"))
-                    .font(.island(.footnote, weight: .semibold))
-                    .foregroundStyle(.ink(.primary))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.white.opacity(0.14)))
-                    .contentShape(.capsule)
-            }
-            .buttonStyle(PressScaleStyle())
+            BannerActionButton(title: tr("查看", "View"))
         }
     }
 }
@@ -169,10 +180,10 @@ private struct UpdateWings: View {
 /// reaching the island without any sign why.
 private struct AccessibilityLostWings: View {
     var body: some View {
-        WingsLayout(inset: 14) {
+        BannerWings {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.island(.body, weight: .semibold))
+                    .font(.islandGlyph())
                     .foregroundStyle(.yellow)
                     .frame(width: 18)
                 Text(tr("需重新授权", "Re-allow access"))
@@ -183,20 +194,32 @@ private struct AccessibilityLostWings: View {
             .help(tr("更新后 macOS 收回了辅助功能权限，音量和亮度键暂时不经过灵动岛",
                      "macOS dropped Accessibility access after the update, so the volume and brightness keys skip the island"))
         } trailing: {
-            Button {
-                Haptics.soft()
-                Permission.accessibility.openSettings()
-            } label: {
-                Text(tr("去授权", "Allow"))
-                    .font(.island(.footnote, weight: .semibold))
-                    .foregroundStyle(.ink(.primary))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.white.opacity(0.14)))
-                    .contentShape(.capsule)
-            }
-            .buttonStyle(PressScaleStyle())
+            BannerActionButton(title: tr("去授权", "Allow"))
         }
+    }
+}
+
+/// The one thing a banner offers to do. Clicking anywhere on the banner does the same.
+private struct BannerActionButton: View {
+    let title: String
+    @Environment(IslandModel.self) private var model
+    @State private var hovering = false
+
+    var body: some View {
+        Button {
+            model.bannerActionHandler?()
+        } label: {
+            Text(title)
+                .font(.island(.small, weight: .semibold))
+                .foregroundStyle(.ink(.primary))
+                .padding(.horizontal, 10)
+                .frame(height: 20)
+                .background(Capsule().fill(Color.white.opacity(hovering ? 0.24 : 0.14)))
+                .contentShape(.capsule)
+        }
+        .buttonStyle(PressScaleStyle())
+        .onHover { hovering = $0 }
+        .animation(IslandMotion.highlight, value: hovering)
     }
 }
 
@@ -204,10 +227,10 @@ private struct TrayWings: View {
     let count: Int
 
     var body: some View {
-        WingsLayout(inset: 14) {
+        BannerWings {
             HStack(spacing: 6) {
                 Image(systemName: "tray.and.arrow.down.fill")
-                    .font(.island(.headline, weight: .semibold))
+                    .font(.islandGlyph())
                     .foregroundStyle(.ink(.primary))
                     .frame(width: 18)
                 Text(tr("暂存区", "Tray"))
@@ -231,10 +254,10 @@ private struct DeviceWings: View {
 
     var body: some View {
         let battery = bluetooth.devices.first { $0.id == device.id }?.battery ?? device.battery
-        WingsLayout(inset: 14) {
+        BannerWings {
             HStack(spacing: 6) {
                 Image(systemName: device.symbol)
-                    .font(.island(.headline, weight: .medium))
+                    .font(.islandGlyph(.medium))
                     .symbolEffect(.bounce.down, value: appeared && connected)
                     .frame(minWidth: 18)
                 Text(DeviceSymbol.shortName(device.name))
@@ -283,7 +306,7 @@ struct BatteryReadout: View {
             if let caseLevel = battery.caseLevel {
                 HStack(spacing: 3) {
                     Image(systemName: caseSymbol)
-                        .font(.island(.footnote))
+                        .font(.island(.small))
                         .foregroundStyle(.ink(.tertiary))
                     Text("\(caseLevel)%")
                 }
@@ -301,7 +324,7 @@ private struct PowerWings: View {
 
     var body: some View {
         let battery = power.battery
-        WingsLayout(inset: 14) {
+        BannerWings {
             HStack(spacing: 7) {
                 if let battery {
                     BatteryGlyph(level: battery.level, isCharging: battery.isPluggedIn && battery.isCharging, tint: tint(battery))
@@ -315,7 +338,12 @@ private struct PowerWings: View {
                     .lineLimit(1)
             }
         } trailing: {
-            if let battery {
+            if case .lowPowerMode(let on) = event {
+                // The mode's name alone reads the same either way; its state is the news.
+                Text(on ? tr("已开启", "On") : tr("已关闭", "Off"))
+                    .font(.island(.body, weight: .semibold))
+                    .foregroundStyle(on ? AnyShapeStyle(Color.yellow) : AnyShapeStyle(.ink(.tertiary)))
+            } else if let battery {
                 Text("\(battery.level)%")
                     .font(.island(.body, weight: .semibold, design: .rounded).monospacedDigit())
                     .foregroundStyle(tint(battery))
@@ -334,7 +362,7 @@ private struct PowerWings: View {
         case .unplugged: tr("使用电池", "On battery")
         case .low: tr("电量不足", "Low battery")
         case .charged: tr("已充满", "Charged")
-        case .lowPowerMode(let on): on ? tr("低电量模式", "Low Power") : tr("低电量模式关闭", "Low Power off")
+        case .lowPowerMode: tr("低电量模式", "Low Power")
         }
     }
 }
@@ -344,10 +372,10 @@ private struct RouteWings: View {
     @State private var appeared = false
 
     var body: some View {
-        WingsLayout(inset: 14) {
+        BannerWings {
             HStack(spacing: 6) {
                 icon
-                    .font(.island(.headline, weight: .medium))
+                    .font(.islandGlyph(.medium))
                     .frame(minWidth: 18)
                 Text(DeviceSymbol.shortName(route.name))
                     .font(.island(.body, weight: .semibold))
@@ -393,10 +421,10 @@ private struct TrackBanner: View {
             }
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(media.track?.title ?? "")
-                    .font(.island(.headline, weight: .semibold))
+                    .font(.island(.title, weight: .semibold))
                     .foregroundStyle(.ink(.primary))
                 Text(media.track?.artist ?? "")
-                    .font(.island(.footnote))
+                    .font(.island(.small))
                     .foregroundStyle(.ink(.tertiary))
             }
             .lineLimit(1)

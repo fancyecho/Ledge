@@ -9,6 +9,8 @@ enum Pref {
     static let checksForUpdates = "checksForUpdatesAutomatically"
     /// Points the updater at another feed (same JSON shape as GitHub's) for testing.
     static let updateFeedURL = "updateFeedURL"
+    /// Ledge's icon in the menu bar; without it, opening Ledge again or right-clicking the island leads to Settings.
+    static let showsMenuBarIcon = "showsMenuBarIcon"
     static let islandEnabled = "islandEnabled"
     static let islandHoverToExpand = "islandHoverToExpand"
     static let islandLevels = "islandLevels"
@@ -51,6 +53,7 @@ enum Pref {
 
     static func register() {
         UserDefaults.standard.register(defaults: [
+            showsMenuBarIcon: true,
             islandEnabled: true,
             islandHoverToExpand: true,
             islandLevels: true,

@@ -7,23 +7,20 @@ import SwiftUI
 
 // MARK: - Type
 
-/// Four sizes, read at a glance on black. Weight carries the rest of the hierarchy.
+/// Three sizes, two points apart, so each step reads as a step. Weight carries the rest.
 enum IslandType {
-    /// Small print: tile subtitles, times, counts, card names.
-    case caption
-    /// Secondary lines: artist, wing labels, hints.
-    case footnote
-    /// Banner text and values.
+    /// Second lines, times, counts, labels beside the notch.
+    case small
+    /// Banner text and values, tile names.
     case body
-    /// Titles: the track, headline banners.
-    case headline
+    /// The song: the one thing on the island that should be read first.
+    case title
 
     var size: CGFloat {
         switch self {
-        case .caption: 10
-        case .footnote: 11
-        case .body: 12.5
-        case .headline: 13.5
+        case .small: 11
+        case .body: 13
+        case .title: 15
         }
     }
 }
@@ -31,6 +28,34 @@ enum IslandType {
 extension Font {
     static func island(_ type: IslandType, weight: Font.Weight = .regular, design: Font.Design = .default) -> Font {
         .system(size: type.size, weight: weight, design: design)
+    }
+
+    /// The symbol that leads a banner, a touch larger than the text beside it.
+    static func islandGlyph(_ weight: Font.Weight = .semibold) -> Font {
+        .system(size: 14, weight: weight)
+    }
+}
+
+// MARK: - Metrics
+
+/// Distances shared by views that have to line up with each other.
+enum IslandMetrics {
+    /// Side margin of everything in the open island: the wings, the player, the Tray, the drop zone.
+    static let expandedInset: CGFloat = 18
+    /// Side margin of a banner beside the notch.
+    static let bannerInset: CGFloat = 14
+    /// Clear space between a banner's content and the camera housing, which hides whatever is under it.
+    static let notchClearance: CGFloat = 8
+
+    /// The player. The artwork that flies in from the wing lands exactly on these numbers.
+    enum Player {
+        static let top: CGFloat = 10
+        static let artwork: CGFloat = 64
+        static let artworkRadius: CGFloat = 14
+        static let progress: CGFloat = 14
+        static let lyric: CGFloat = 16
+        static let rowSpacing: CGFloat = 10
+        static let bottom: CGFloat = 13
     }
 }
 
@@ -68,9 +93,12 @@ extension ShapeStyle where Self == Ink {
 
 // MARK: - Motion
 
-/// Every animation on the island is one of these. Reduce Motion turns the springs into short eases here.
+/// Every animation on the island is one of these. Reduce Motion turns the springs into short eases
+/// here; whatever moves on its own (the waveform, scrolling titles, AirDrop's rings) holds still where
+/// it is drawn.
 enum IslandMotion {
-    private static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    /// For code outside a view; views read `accessibilityReduceMotion`, which also updates them live.
+    static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     private static func spring(_ mass: Double, _ stiffness: Double, _ damping: Double, orEase seconds: Double) -> Animation {
         reduced ? .easeOut(duration: seconds) : .interpolatingSpring(mass: mass, stiffness: stiffness, damping: damping)

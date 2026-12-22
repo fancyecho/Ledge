@@ -172,6 +172,167 @@ struct IslandModelTests {
     }
 }
 
+struct BannerWidthTests {
+    @Test func wingsFollowTheirContentUpToALimit() {
+        let short = IslandModel.bannerWing(forContent: 60)
+        let long = IslandModel.bannerWing(forContent: 107.2)
+        #expect(short == 60 + IslandMetrics.bannerInset + IslandMetrics.notchClearance)
+        #expect(long == 108 + IslandMetrics.bannerInset + IslandMetrics.notchClearance)
+        #expect(IslandModel.bannerWing(forContent: 900) == IslandModel.maxBannerWing)
+    }
+
+    @Test func theWidestBannerFitsTheWindow() {
+        let model = IslandModel(geometry: NotchGeometry(screen: nil))
+        model.bannerWing = IslandModel.maxBannerWing
+        model.edgeStretch = 7
+        #expect(model.windowSize.width > model.layout(for: .banner(.mic(muted: true)), hovering: false).width)
+    }
+}
+
+struct PlayerHeightTests {
+    @Test func aStreamWithoutALengthHasNoEmptyRow() {
+        let model = IslandModel(geometry: NotchGeometry(screen: nil))
+        model.hasTrack = true
+        let song = model.layout(for: .expanded, hovering: false)
+        model.hasTimeline = false
+        let stream = model.layout(for: .expanded, hovering: false)
+        #expect(song.height - stream.height == IslandMetrics.Player.rowSpacing + IslandMetrics.Player.progress)
+        model.hasTimeline = true
+        model.showsLiveLyrics = true
+        #expect(model.windowSize.height > model.layout(for: .expanded, hovering: false).height)
+    }
+}
+
+struct HoverRulesTests {
+    private let model = IslandModel(geometry: NotchGeometry(screen: nil))
+
+    @Test func hoveringNeverTakesAButtonAway() {
+        #expect(model.opensOnHover)
+        model.banner = .track
+        #expect(model.opensOnHover)
+        for banner in [IslandBanner.update(version: "2.0"), .accessibilityLost, .level(LevelHUD(kind: .volume, value: 0.5))] {
+            model.banner = banner
+            #expect(!model.opensOnHover)
+        }
+    }
+
+    @Test func clickingABannerDoesWhatItOffers() {
+        var opened = 0, acted = 0
+        model.expandHandler = { opened += 1 }
+        model.bannerActionHandler = { acted += 1 }
+        model.clicked()
+        model.banner = .track
+        model.clicked()
+        #expect(opened == 2 && acted == 0)
+        model.banner = .update(version: "2.0")
+        model.clicked()
+        #expect(opened == 2 && acted == 1)
+    }
+}
+
+/// The real controller, steered by a made-up pointer. Everything that reaches outside Ledge (media
+/// keys, Bluetooth, the microphone, now playing) is switched off first.
+@MainActor
+@Suite(.serialized)
+struct IslandControllerTests {
+    private static let quiet = [Pref.islandLevels, Pref.islandDevices, Pref.islandNowPlaying, Pref.islandMicMonitor,
+                                Pref.islandBattery, Pref.islandAirDrop, Pref.islandAvoidFullScreen, Pref.islandHaptics]
+
+    private func withIsland(_ body: (IslandController, _ over: NSPoint, _ away: NSPoint) async throws -> Void) async rethrows {
+        let defaults = UserDefaults.standard
+        Self.quiet.forEach { defaults.set(false, forKey: $0) }
+        defaults.set(true, forKey: Pref.islandHoverToExpand)
+        let announced = defaults.string(forKey: Pref.announcedUpdateVersion)
+        let island = IslandController()
+        defer {
+            island.shutdown()
+            (Self.quiet + [Pref.islandHoverToExpand]).forEach { defaults.removeObject(forKey: $0) }
+            defaults.set(announced, forKey: Pref.announcedUpdateVersion)
+        }
+        let screen = island.model.geometry.screenFrame
+        let over = NSPoint(x: screen.midX, y: screen.maxY - 6)
+        let away = NSPoint(x: screen.midX, y: screen.midY)
+        island.pressedButtons = { 0 }
+        island.pointerLocation = { away }
+        island.refreshPointer()
+        try await body(island, over, away)
+    }
+
+    @Test func hoveringOpensAndLeavingCloses() async throws {
+        try await withIsland { island, over, away in
+            island.pointerLocation = { over }
+            island.refreshPointer(byMoving: true)
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(island.model.isExpanded)
+            island.pointerLocation = { away }
+            island.refreshPointer(byMoving: true)
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(!island.model.isExpanded)
+        }
+    }
+
+    @Test func theUpdateBannerStaysUnderThePointerAndItsButtonWorks() async throws {
+        try await withIsland { island, over, _ in
+            var openedTab: SettingsTab?
+            island.onOpenSettings = { openedTab = $0 }
+            island.announceUpdate(AppRelease(version: "99.\(Int.random(in: 0...9999)).0", notes: "", pageURL: URL(string: "https://example.com")!,
+                                             archiveURL: URL(string: "https://example.com/a.zip")!, signatureURL: URL(string: "https://example.com/a.sig")!))
+            #expect(island.model.banner?.kind == .update)
+            island.pointerLocation = { over }
+            island.refreshPointer(byMoving: true)
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(!island.model.isExpanded)
+            #expect(island.model.banner?.kind == .update)
+            island.model.clicked()
+            #expect(openedTab == .general)
+            #expect(island.model.banner == nil)
+        }
+    }
+
+    @Test func draggingABarHoldsTheIslandUntilItIsLetGo() async throws {
+        try await withIsland { island, over, away in
+            island.pointerLocation = { over }
+            island.refreshPointer(byMoving: true)
+            island.expand()
+            island.model.isAdjusting = true
+            island.pressedButtons = { 1 }
+            island.pointerLocation = { away }
+            try await Task.sleep(for: .milliseconds(600))
+            #expect(island.model.isExpanded)
+            // The bar vanished without reporting the end; the raised button settles it.
+            island.pressedButtons = { 0 }
+            try await Task.sleep(for: .milliseconds(600))
+            #expect(!island.model.isExpanded)
+        }
+    }
+}
+
+struct DeviceNameTests {
+    @Test func namesKeepTheModelOnly() {
+        #expect(DeviceSymbol.shortName("Alice's AirPods Pro") == "AirPods Pro")
+        #expect(DeviceSymbol.shortName("MacBook Air扬声器") == "MacBook Air")
+        #expect(DeviceSymbol.shortName("MacBook Pro Speakers") == "MacBook Pro")
+        #expect(DeviceSymbol.shortName("Magic Keyboard with Touch ID") == "Magic Keyboard")
+        #expect(DeviceSymbol.shortName("Room with a View") == "Room with a View")
+        #expect(DeviceSymbol.shortName("Sonos Era 100") == "Sonos Era 100")
+    }
+}
+
+@MainActor
+struct LastPlayedTests {
+    @Test func theLastTrackIsRememberedOnlyOnceItStops() throws {
+        let media = NowPlayingService()
+        let playing = #"{"artist":"A","bundle":"com.apple.Music","playing":true,"title":"T"}"#
+        media.debugShow(try #require(NowPlayingReport(line: playing)))
+        #expect(media.lastPlayed == nil)
+        media.debugShow(try #require(NowPlayingReport(line: #"{"empty":true,"playing":false}"#)))
+        #expect(media.lastPlayed?.track.title == "T")
+        #expect(media.lastPlayed?.bundleID == "com.apple.Music")
+        media.stop()
+        #expect(media.lastPlayed == nil)
+    }
+}
+
 struct PointerVelocityTests {
     @Test func distinguishesFastSweepFromSlowHover() {
         var tracker = PointerVelocity()

@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsTabs: NSTabViewController?
     private var settingsPages: [(tab: SettingsTab, hosting: NSHostingController<AnyView>)] = []
     private var onboardingWindow: NSWindow?
+    private var onboardingCoach: OnboardingCoach?
     private var defaultsObserver: NSObjectProtocol?
     private var debugObserver: NSObjectProtocol?
 
@@ -50,9 +51,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The welcome guide: gestures and permissions, each explained before anything is asked.
     func showOnboarding() {
         UserDefaults.standard.set(true, forKey: Pref.onboardingShown)
-        if onboardingWindow == nil {
-            let guide = OnboardingView { [weak self] in self?.onboardingWindow?.close() }
+        // A fresh guide each time, starting over with nothing tried yet.
+        if onboardingWindow?.isVisible != true {
+            let coach = OnboardingCoach()
+            onboardingCoach = coach
+            let guide = OnboardingView(beckon: { [weak self] in self?.island?.beckon() },
+                                       finish: { [weak self] in self?.onboardingWindow?.close() })
                 .environment(settings)
+                .environment(coach)
                 .environment(island?.spectrum)
             let window = NSWindow(contentViewController: NSHostingController(rootView: guide))
             window.styleMask = [.titled, .closable, .fullSizeContentView]
@@ -65,6 +71,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NSApp.activate()
         onboardingWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Opening Ledge again while it runs. With the menu bar icon hidden this is the way in.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if onboardingWindow?.isVisible != true { showSettings() }
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -114,6 +126,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if enabled, island == nil {
             let island = IslandController()
             island.onOpenSettings = { [weak self] tab in self?.showSettings(tab) }
+            island.onInteraction = { [weak self] interaction in
+                guard self?.onboardingWindow?.isVisible == true else { return }
+                self?.onboardingCoach?.record(interaction)
+            }
             self.island = island
         } else if !enabled, let island {
             island.shutdown()
